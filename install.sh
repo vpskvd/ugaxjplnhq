@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.2.3}"
+GITHUB_REF="${GITHUB_REF:-v1.2.4}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -35,7 +35,7 @@ declare -A ASSET_SHA256=(
     ["assets/diagnostics/librespeed/speedtest.js"]="547fe95eac9c25c1894a479c7189fff4ea3150d42108abb357644a665e4640c2"
     ["assets/diagnostics/librespeed/speedtest_worker.js"]="1474191964a47cda84011070415a1a622f8d139a17a3ed8af7d22adfa8473b34"
     ["assets/json/dns.json"]="5ef38df263b94f9e6b7f89f00b57c983625fee3f51bc66a59855de5e26b7378f"
-    ["assets/json/rules.json"]="423e179df0ea9637541dd1ea101c8bfaf444cab11380bc798d3012ad060239f1"
+    ["assets/json/rules.json"]="3a072d549a9c8c20748f473be177351bc00b68b0b1f3f7e9ecdcedb3bb2fed12"
 )
 
 # ─── Default argument values ─────────────────────────────────────────────────
@@ -1614,11 +1614,17 @@ tune_system() {
         "net.ipv4.udp_rmem_min=8192"
         "net.ipv4.udp_wmem_min=8192"
         "net.ipv4.tcp_mtu_probing=1"
+        "net.ipv4.tcp_slow_start_after_idle=0"
     )
     for p in "${params[@]}"; do
         grep -qxF "$p" /etc/sysctl.conf || echo "$p" >> /etc/sysctl.conf
     done
     sysctl -p >/dev/null
+    local def_if
+    def_if=$(ip -o -4 route show to default 2>/dev/null | awk '{print $5; exit}')
+    if [[ -n "${def_if:-}" ]]; then
+        tc qdisc replace dev "$def_if" root fq 2>/dev/null || true
+    fi
 }
 
 setup_cron() {
