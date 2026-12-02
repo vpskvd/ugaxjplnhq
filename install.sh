@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.1.1}"
+GITHUB_REF="${GITHUB_REF:-v1.1.2}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -308,7 +308,7 @@ stage_downloads() {
     mkdir -p "${STAGE_DIR}/assets/clash" "${STAGE_DIR}/assets/diagnostics/librespeed" "${STAGE_DIR}/assets/json"
     for rel in "${!ASSET_SHA256[@]}"; do
         curl -fsSL "${GITHUB_RAW}/${rel}" -o "${STAGE_DIR}/${rel}"
-        if [[ "$GITHUB_REF" == "v1.1.0" || "$GITHUB_REF" == "v1.1.1" ]]; then
+        if [[ "$GITHUB_REF" =~ ^v1\.1\.[0-9]+$ ]]; then
             verify_sha256 "${STAGE_DIR}/${rel}" "${ASSET_SHA256[$rel]}"
         fi
     done
@@ -724,12 +724,14 @@ server {
 }
 EOF
 
-    grep -xqFR "stream { include /etc/nginx/stream-enabled/*.conf; }" /etc/nginx/* \
+    grep -xqF "stream { include /etc/nginx/stream-enabled/*.conf; }" /etc/nginx/nginx.conf \
         || echo "stream { include /etc/nginx/stream-enabled/*.conf; }" >> /etc/nginx/nginx.conf
-    if ! grep -rq "ngx_stream_module\.so" /etc/nginx/modules-enabled/ /etc/nginx/nginx.conf 2>/dev/null; then
+    if grep -Rq "ngx_stream_module\.so" /etc/nginx/modules-enabled/ 2>/dev/null; then
+        sed -i '/ngx_stream_module\.so/d' /etc/nginx/nginx.conf
+    elif ! grep -q "ngx_stream_module\.so" /etc/nginx/nginx.conf 2>/dev/null; then
         sed -i '1i load_module /usr/lib/nginx/modules/ngx_stream_module.so;' /etc/nginx/nginx.conf
     fi
-    grep -xqFR "worker_rlimit_nofile 16384;" /etc/nginx/* \
+    grep -xqF "worker_rlimit_nofile 16384;" /etc/nginx/nginx.conf \
         || echo "worker_rlimit_nofile 16384;" >> /etc/nginx/nginx.conf
     sed -i "/worker_connections/c\worker_connections 4096;" /etc/nginx/nginx.conf
 

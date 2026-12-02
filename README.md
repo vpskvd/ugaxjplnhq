@@ -5,7 +5,7 @@
 ## Интерактивная установка
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.1/install.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.2/install.sh)
 ```
 
 Скрипт запросит два домена:
@@ -15,7 +15,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.1/insta
 ## Установка в одну команду с параметрами
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.1/install.sh) \
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.2/install.sh) \
   -subdomain sub1.example.com \
   -reality_domain sub2.example.com
 ```
@@ -25,5 +25,5 @@ bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.1/insta
 ## Удаление (удаляются только компоненты установщика, сторонние сайты Nginx сохраняются)
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.1/install.sh) -uninstall y
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.2/install.sh) -uninstall y
 ```
