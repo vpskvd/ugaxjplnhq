@@ -12,8 +12,9 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.1.0}"
+GITHUB_REF="${GITHUB_REF:-v1.1.1}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
+MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
 FAKE_SITE_COUNT=50
 
@@ -106,19 +107,27 @@ uninstall_xui() {
     rm -f  /etc/systemd/system/mtr-backend.service
     rm -rf /usr/local/lib/3x-ui-pro/ /var/www/diagnostics/ /var/www/subpage/
 
-    # Remove only installer-managed nginx configs; preserve unrelated vhosts
-    rm -f /etc/nginx/sites-enabled/00-maps.conf /etc/nginx/sites-available/00-maps.conf
-    rm -f /etc/nginx/sites-enabled/80.conf /etc/nginx/sites-available/80.conf
-    rm -f /etc/nginx/stream-enabled/stream.conf
-    rm -f /etc/nginx/snippets/includes.conf
-    for f in /etc/nginx/sites-available/*; do
-        [[ -f "$f" ]] || continue
-        if grep -qE "proxy_pass (https|http)://127\.0\.0\.1:|include /etc/nginx/snippets/includes\.conf;" "$f" 2>/dev/null; then
-            local bn
-            bn=$(basename "$f")
-            rm -f "/etc/nginx/sites-enabled/${bn}" "$f"
-        fi
-    done
+    # Remove only installer-managed nginx configs recorded in manifest (or fixed known files)
+    if [[ -f "$MANIFEST_FILE" ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && rm -f "$f"
+        done < "$MANIFEST_FILE"
+        rm -f "$MANIFEST_FILE"
+        rmdir "$(dirname "$MANIFEST_FILE")" 2>/dev/null || true
+    else
+        rm -f /etc/nginx/sites-enabled/00-maps.conf /etc/nginx/sites-available/00-maps.conf
+        rm -f /etc/nginx/sites-enabled/80.conf /etc/nginx/sites-available/80.conf
+        rm -f /etc/nginx/stream-enabled/stream.conf
+        rm -f /etc/nginx/snippets/includes.conf
+        for f in /etc/nginx/sites-available/*; do
+            [[ -f "$f" ]] || continue
+            if grep -q "include /etc/nginx/snippets/includes\.conf;" "$f" 2>/dev/null; then
+                local bn
+                bn=$(basename "$f")
+                rm -f "/etc/nginx/sites-enabled/${bn}" "$f"
+            fi
+        done
+    fi
     if [[ -f /etc/nginx/nginx.conf ]]; then
         sed -i '/stream { include \/etc\/nginx\/stream-enabled\/\*\.conf; }/d' /etc/nginx/nginx.conf
         if nginx -t >/dev/null 2>&1; then
@@ -189,15 +198,15 @@ verify_sha256() {
     fi
 }
 
-declare -A ALLOCATED_PORTS=()
-make_free_port() {
-    local port
-    while true; do
-        port=$(python3 - <<'PY'
+allocate_four_ports() {
+    python3 - <<'PY'
 import random, socket
-for _ in range(200):
+chosen = []
+for _ in range(1000):
+    if len(chosen) == 4:
+        break
     p = random.randint(10000, 59151)
-    if p in (22, 80, 443, 8443):
+    if p in (22, 80, 443, 8443) or p in chosen:
         continue
     ok = True
     for fam, kind in ((socket.AF_INET, socket.SOCK_STREAM), (socket.AF_INET, socket.SOCK_DGRAM)):
@@ -209,34 +218,34 @@ for _ in range(200):
         finally:
             s.close()
     if ok:
-        print(p)
-        break
+        chosen.append(p)
+if len(chosen) != 4:
+    raise SystemExit("Failed to allocate 4 distinct free ports")
+print(*chosen)
 PY
-)
-        [[ -n "$port" ]] || { msg_err "Failed to allocate free port"; exit 1; }
-        if [[ -z "${ALLOCATED_PORTS[$port]:-}" ]]; then
-            ALLOCATED_PORTS[$port]=1
-            echo "$port"
-            return 0
-        fi
-    done
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
 # DOMAIN VALIDATION
 # ─────────────────────────────────────────────────────────────────────────────
+is_valid_domain() {
+    [[ "$1" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$ ]]
+}
+
 validate_domains() {
     while [[ -z "$domain" ]]; do
         echo -en "Enter available subdomain (sub.domain.tld): "
         read -r domain
     done
     domain=$(echo "$domain" | tr -d '[:space:]')
+    is_valid_domain "$domain" || { msg_err "Invalid domain format: ${domain}"; exit 1; }
 
     while [[ -z "$reality_domain" ]]; do
         echo -en "Enter available subdomain for REALITY (sub.domain.tld): "
         read -r reality_domain
     done
     reality_domain=$(echo "$reality_domain" | tr -d '[:space:]')
+    is_valid_domain "$reality_domain" || { msg_err "Invalid REALITY domain format: ${reality_domain}"; exit 1; }
 
     if [[ "$domain" == "$reality_domain" ]]; then
         msg_err "Panel domain and REALITY domain must be different! Got: ${domain}"
@@ -299,7 +308,7 @@ stage_downloads() {
     mkdir -p "${STAGE_DIR}/assets/clash" "${STAGE_DIR}/assets/diagnostics/librespeed" "${STAGE_DIR}/assets/json"
     for rel in "${!ASSET_SHA256[@]}"; do
         curl -fsSL "${GITHUB_RAW}/${rel}" -o "${STAGE_DIR}/${rel}"
-        if [[ "$GITHUB_REF" == "v1.1.0" ]]; then
+        if [[ "$GITHUB_REF" == "v1.1.0" || "$GITHUB_REF" == "v1.1.1" ]]; then
             verify_sha256 "${STAGE_DIR}/${rel}" "${ASSET_SHA256[$rel]}"
         fi
     done
@@ -355,12 +364,8 @@ get_ssl_certs() {
 backup_existing_state() {
     if [[ -f "$XUIDB" || -f "/etc/nginx/sites-available/${domain}" ]]; then
         if [[ "${FORCE}" != "y" && -f "$XUIDB" ]]; then
-            local client_cnt
-            client_cnt=$(sqlite3 "$XUIDB" "SELECT COUNT(*) FROM clients;" 2>/dev/null || echo 0)
-            if [[ "$client_cnt" -gt 0 ]]; then
-                msg_err "Existing x-ui.db with ${client_cnt} client(s) found. Re-run with '-force y' to back up and replace."
-                exit 1
-            fi
+            msg_err "Existing ${XUIDB} found. Re-run with '-force y' to back up and replace."
+            exit 1
         fi
         local ts bdir
         ts=$(date +%Y%m%d_%H%M%S)
@@ -438,27 +443,44 @@ configure_xui_db() {
            $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
     shor_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor[@]}")
 
-    python3 - <<PY
-import sqlite3, json, secrets, string
+    XUI_DB_PATH="$XUIDB" \
+    XUI_DOMAIN="$domain" \
+    XUI_REALITY_DOMAIN="$reality_domain" \
+    XUI_SUB_PORT="$sub_port" \
+    XUI_SUB_PATH="$sub_path" \
+    XUI_JSON_PATH="$json_path" \
+    XUI_CLASH_PATH="$clash_path" \
+    XUI_TROJAN_PORT="$trojan_port" \
+    XUI_TROJAN_PATH="$trojan_path" \
+    XUI_XHTTP_PATH="$xhttp_path" \
+    XUI_PRIVATE_KEY="$private_key" \
+    XUI_PUBLIC_KEY="$public_key" \
+    XUI_EMOJI_FLAG="$emoji_flag" \
+    XUI_COUNTRY_NAME="$country_name" \
+    XUI_SHORT_IDS="$shor_json" \
+    XUI_STAGE_DIR="$STAGE_DIR" \
+    python3 - <<'PY'
+import os, sqlite3, json, secrets, string
 
-db_path = "${XUIDB}"
-domain = "${domain}"
-reality_domain = "${reality_domain}"
-sub_port = "${sub_port}"
-sub_path = "${sub_path}"
-json_path = "${json_path}"
-clash_path = "${clash_path}"
-trojan_port = int("${trojan_port}")
-trojan_path = "${trojan_path}"
-xhttp_path = "${xhttp_path}"
-private_key = "${private_key}"
-public_key = "${public_key}"
-emoji_flag = "${emoji_flag}"
-country_name = "${country_name}"
-short_ids = json.loads('${shor_json}')
+db_path = os.environ["XUI_DB_PATH"]
+domain = os.environ["XUI_DOMAIN"]
+reality_domain = os.environ["XUI_REALITY_DOMAIN"]
+sub_port = os.environ["XUI_SUB_PORT"]
+sub_path = os.environ["XUI_SUB_PATH"]
+json_path = os.environ["XUI_JSON_PATH"]
+clash_path = os.environ["XUI_CLASH_PATH"]
+trojan_port = int(os.environ["XUI_TROJAN_PORT"])
+trojan_path = os.environ["XUI_TROJAN_PATH"]
+xhttp_path = os.environ["XUI_XHTTP_PATH"]
+private_key = os.environ["XUI_PRIVATE_KEY"]
+public_key = os.environ["XUI_PUBLIC_KEY"]
+emoji_flag = os.environ["XUI_EMOJI_FLAG"]
+country_name = os.environ["XUI_COUNTRY_NAME"]
+short_ids = json.loads(os.environ["XUI_SHORT_IDS"])
+stage_dir = os.environ["XUI_STAGE_DIR"]
 
-dns_str = json.dumps(json.load(open("${STAGE_DIR}/assets/json/dns.json")), ensure_ascii=False)
-rules_str = json.dumps(json.load(open("${STAGE_DIR}/assets/json/rules.json")), ensure_ascii=False)
+dns_str = json.dumps(json.load(open(f"{stage_dir}/assets/json/dns.json")), ensure_ascii=False)
+rules_str = json.dumps(json.load(open(f"{stage_dir}/assets/json/rules.json")), ensure_ascii=False)
 
 conn = sqlite3.connect(db_path)
 cur = conn.cursor()
@@ -649,6 +671,29 @@ PY
 # ─────────────────────────────────────────────────────────────────────────────
 configure_nginx() {
     mkdir -p /etc/nginx/stream-enabled /etc/nginx/snippets /etc/nginx/sites-available /etc/nginx/sites-enabled
+
+    local ngx_rollback_dir="${STAGE_DIR}/nginx-rollback"
+    mkdir -p "$ngx_rollback_dir"
+    local managed_files=(
+        "/etc/nginx/nginx.conf"
+        "/etc/nginx/stream-enabled/stream.conf"
+        "/etc/nginx/snippets/includes.conf"
+        "/etc/nginx/sites-available/80.conf"
+        "/etc/nginx/sites-available/00-maps.conf"
+        "/etc/nginx/sites-available/${domain}"
+        "/etc/nginx/sites-available/${reality_domain}"
+        "/etc/nginx/sites-enabled/00-maps.conf"
+        "/etc/nginx/sites-enabled/${domain}"
+        "/etc/nginx/sites-enabled/${reality_domain}"
+        "/etc/nginx/sites-enabled/80.conf"
+    )
+    local mf idx=0
+    for mf in "${managed_files[@]}"; do
+        if [[ -e "$mf" || -L "$mf" ]]; then
+            cp -a "$mf" "${ngx_rollback_dir}/f_${idx}"
+        fi
+        idx=$((idx + 1))
+    done
 
     local ngx_ver http2_listen="" http2_on=""
     ngx_ver=$(nginx -v 2>&1 | grep -oP '[0-9]+\.[0-9]+\.[0-9]+' || echo 0)
@@ -1021,7 +1066,33 @@ EOF
     ln -sf "/etc/nginx/sites-available/${reality_domain}" /etc/nginx/sites-enabled/
     ln -sf "/etc/nginx/sites-available/80.conf"           /etc/nginx/sites-enabled/
 
-    nginx -t
+    if ! nginx -t; then
+        msg_err "nginx -t failed, rolling back Nginx configuration..."
+        local idx=0 mf
+        for mf in "${managed_files[@]}"; do
+            if [[ -e "${ngx_rollback_dir}/f_${idx}" || -L "${ngx_rollback_dir}/f_${idx}" ]]; then
+                cp -a "${ngx_rollback_dir}/f_${idx}" "$mf"
+            elif [[ "$mf" != "/etc/nginx/nginx.conf" ]]; then
+                rm -f "$mf"
+            fi
+            idx=$((idx + 1))
+        done
+        exit 1
+    fi
+
+    mkdir -p "$(dirname "$MANIFEST_FILE")"
+    printf "%s\n" \
+        "/etc/nginx/stream-enabled/stream.conf" \
+        "/etc/nginx/snippets/includes.conf" \
+        "/etc/nginx/sites-available/80.conf" \
+        "/etc/nginx/sites-available/00-maps.conf" \
+        "/etc/nginx/sites-available/${domain}" \
+        "/etc/nginx/sites-available/${reality_domain}" \
+        "/etc/nginx/sites-enabled/00-maps.conf" \
+        "/etc/nginx/sites-enabled/${domain}" \
+        "/etc/nginx/sites-enabled/${reality_domain}" \
+        "/etc/nginx/sites-enabled/80.conf" > "$MANIFEST_FILE"
+
     systemctl restart nginx
     msg_ok "Nginx configured and started."
 }
@@ -1175,16 +1246,23 @@ verify_installation() {
         fi
     done
 
-    python3 - <<PY
-import urllib.request, urllib.parse, http.cookiejar, ssl, json, re, socket
+    XUI_DOMAIN="$domain" \
+    XUI_PANEL_PATH="$panel_path" \
+    XUI_SUB_PATH="$sub_path" \
+    XUI_JSON_PATH="$json_path" \
+    XUI_USER="$config_username" \
+    XUI_PASS="$config_password" \
+    XUI_MTR_PORT="$mtr_backend_port" \
+    python3 - <<'PY'
+import os, urllib.request, urllib.parse, http.cookiejar, json, re
 
-domain = "${domain}"
-panel_path = "${panel_path}"
-sub_path = "${sub_path}"
-json_path = "${json_path}"
-username = "${config_username}"
-password = "${config_password}"
-mtr_port = int("${mtr_backend_port}")
+domain = os.environ["XUI_DOMAIN"]
+panel_path = os.environ["XUI_PANEL_PATH"]
+sub_path = os.environ["XUI_SUB_PATH"]
+json_path = os.environ["XUI_JSON_PATH"]
+username = os.environ["XUI_USER"]
+password = os.environ["XUI_PASS"]
+mtr_port = int(os.environ["XUI_MTR_PORT"])
 
 # 1. Check mtr-backend health
 health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{mtr_port}/health", timeout=5).read().decode())
@@ -1252,11 +1330,8 @@ main() {
     install_packages
     get_server_ip
 
-    # Allocate ports & random credentials AFTER netcat/python3 are installed
-    sub_port=$(make_free_port)
-    panel_port=$(make_free_port)
-    trojan_port=$(make_free_port)
-    mtr_backend_port=$(make_free_port)
+    # Allocate 4 unique ports & random credentials AFTER netcat/python3 are installed
+    read -r sub_port panel_port trojan_port mtr_backend_port < <(allocate_four_ports)
 
     sub_path=$(gen_random_string 10)
     json_path=$(gen_random_string 10)

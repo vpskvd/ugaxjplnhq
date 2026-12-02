@@ -5,7 +5,7 @@
 ## Интерактивная установка
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.0/install.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.1/install.sh)
 ```
 
 Скрипт запросит два домена:
@@ -15,15 +15,15 @@ bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.0/insta
 ## Установка в одну команду с параметрами
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.0/install.sh) \
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.1/install.sh) \
   -subdomain sub1.example.com \
   -reality_domain sub2.example.com
 ```
 
-При повторной установке поверх базы с существующими клиентами добавьте `-force y` (перед заменой создаётся резервная копия в `/root/x-ui-backup-...`).
+При повторной установке поверх существующей `/etc/x-ui/x-ui.db` добавьте `-force y` (перед заменой создаётся резервная копия в `/root/x-ui-backup-...`).
 
 ## Удаление (удаляются только компоненты установщика, сторонние сайты Nginx сохраняются)
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.0/install.sh) -uninstall y
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.1.1/install.sh) -uninstall y
 ```
