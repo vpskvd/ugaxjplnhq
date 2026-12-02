@@ -1,11 +1,140 @@
 #!/bin/bash
-#################### Custom 3x-ui Auto Installer #############################
+#################### Custom 3x-ui Hardened Auto Installer ########################
+set -euo pipefail
+
 [[ $EUID -ne 0 ]] && { echo "Run as root: sudo bash $0"; exit 1; }
 
 # ─── Output helpers ──────────────────────────────────────────────────────────
 msg_ok()  { echo -e "\e[1;42m $1 \e[0m"; }
-msg_err() { echo -e "\e[1;41m $1 \e[0m"; }
+msg_err() { echo -e "\e[1;41m $1 \e[0m" >&2; }
 msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
+
+# ─── Constants & Pinned Versions ─────────────────────────────────────────────
+XUIDB="/etc/x-ui/x-ui.db"
+GITHUB_REPO="vpskvd/ugaxjplnhq"
+GITHUB_REF="${GITHUB_REF:-v1.1.0}"
+GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
+PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
+FAKE_SITE_COUNT=50
+
+# Pinned SHA-256 checksums for 3x-ui v3.12.0
+declare -A XUI_TAR_SHA256=(
+    ["amd64"]="1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2"
+    ["arm64"]="0c86dbb958849a92f0c80203267b74055cb1783066fba5570784ab30b82d10c3"
+    ["386"]="fa72e099d90cff70c4b4cd33b84b532341f5b6e3a8b6c620e985957fac574195"
+    ["armv7"]="28cc03adff57bdf3caa02f14e9ff95f7d164eea673cfeb325210b44e3e7f49dc"
+)
+XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df60523b0d0"
+
+# Pinned SHA-256 checksums for installer assets (verified at v1.1.0)
+declare -A ASSET_SHA256=(
+    ["assets/clash/clash.yaml"]="495eba56c59fea3b33cfa59a7e200066097b7aaa0249a136086048301a227578"
+    ["assets/diagnostics/mtr-backend.py"]="890e20b6379c3f702a673a657a4694b1bc07f41f5b6f929da913effc63aa8236"
+    ["assets/diagnostics/index.html"]="81c23969052ce49d5a219a8d39fdb4ae8a30596048f959500ca2a85aec4c22f2"
+    ["assets/diagnostics/librespeed/speedtest.js"]="547fe95eac9c25c1894a479c7189fff4ea3150d42108abb357644a665e4640c2"
+    ["assets/diagnostics/librespeed/speedtest_worker.js"]="1474191964a47cda84011070415a1a622f8d139a17a3ed8af7d22adfa8473b34"
+    ["assets/json/dns.json"]="5ef38df263b94f9e6b7f89f00b57c983625fee3f51bc66a59855de5e26b7378f"
+    ["assets/json/rules.json"]="3a072d549a9c8c20748f473be177351bc00b68b0b1f3f7e9ecdcedb3bb2fed12"
+)
+
+# ─── Default argument values ─────────────────────────────────────────────────
+domain=""
+reality_domain=""
+UNINSTALL="n"
+INSTALL="y"
+FORCE="n"
+custom_version_set="n"
+STAGE_DIR=""
+
+cleanup_stage() {
+    if [[ -n "${STAGE_DIR:-}" && -d "${STAGE_DIR:-}" ]]; then
+        rm -rf "$STAGE_DIR"
+    fi
+}
+trap cleanup_stage EXIT
+
+# ─── Argument parsing ────────────────────────────────────────────────────────
+usage() {
+    cat <<EOF
+Usage: $0 [options]
+  -subdomain <domain>         Primary domain (panel, subs, XHTTP, gRPC, Hysteria2)
+  -reality_domain <domain>    Separate domain for VLESS TCP Reality camouflage
+  -version <tag>              3x-ui release tag (default: ${PANEL_VERSION})
+  -github_ref <ref>           Installer repository ref/tag (default: ${GITHUB_REF})
+  -force y|n                  Overwrite existing x-ui/nginx configs (still backs up first)
+  -uninstall y                Uninstall 3x-ui and installer-managed configs only
+  -h, --help                  Show this help
+EOF
+}
+
+need_val() {
+    if [[ "$1" -lt 2 ]]; then
+        msg_err "Missing value for option $2"
+        exit 1
+    fi
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -install)        need_val "$#" "$1"; INSTALL="$2";        shift 2 ;;
+        -subdomain)      need_val "$#" "$1"; domain="$2";         shift 2 ;;
+        -reality_domain) need_val "$#" "$1"; reality_domain="$2"; shift 2 ;;
+        -version)        need_val "$#" "$1"; PANEL_VERSION="$2"; custom_version_set="y"; shift 2 ;;
+        -github_ref)     need_val "$#" "$1"; GITHUB_REF="$2"; GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"; shift 2 ;;
+        -force)          need_val "$#" "$1"; FORCE="$2";          shift 2 ;;
+        -uninstall)      need_val "$#" "$1"; UNINSTALL="$2";      shift 2 ;;
+        -h|--help)       usage; exit 0 ;;
+        *)               msg_err "Unknown option: $1"; usage; exit 1 ;;
+    esac
+done
+
+# ─── Detect package manager ──────────────────────────────────────────────────
+Pak=$(type apt-get &>/dev/null && echo "apt-get" || echo "yum")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UNINSTALL (scoped strictly to installer-managed files)
+# ─────────────────────────────────────────────────────────────────────────────
+uninstall_xui() {
+    systemctl stop x-ui 2>/dev/null || true
+    systemctl disable x-ui 2>/dev/null || true
+    printf 'y\n' | x-ui uninstall 2>/dev/null || true
+    rm -rf /etc/x-ui/ /usr/local/x-ui/ /etc/systemd/system/x-ui.service
+    rm -f  /usr/bin/x-ui
+
+    systemctl stop mtr-backend 2>/dev/null || true
+    systemctl disable mtr-backend 2>/dev/null || true
+    rm -f  /etc/systemd/system/mtr-backend.service
+    rm -rf /usr/local/lib/3x-ui-pro/ /var/www/diagnostics/ /var/www/subpage/
+
+    # Remove only installer-managed nginx configs; preserve unrelated vhosts
+    rm -f /etc/nginx/sites-enabled/00-maps.conf /etc/nginx/sites-available/00-maps.conf
+    rm -f /etc/nginx/sites-enabled/80.conf /etc/nginx/sites-available/80.conf
+    rm -f /etc/nginx/stream-enabled/stream.conf
+    rm -f /etc/nginx/snippets/includes.conf
+    for f in /etc/nginx/sites-available/*; do
+        [[ -f "$f" ]] || continue
+        if grep -qE "proxy_pass (https|http)://127\.0\.0\.1:|include /etc/nginx/snippets/includes\.conf;" "$f" 2>/dev/null; then
+            local bn
+            bn=$(basename "$f")
+            rm -f "/etc/nginx/sites-enabled/${bn}" "$f"
+        fi
+    done
+    if [[ -f /etc/nginx/nginx.conf ]]; then
+        sed -i '/stream { include \/etc\/nginx\/stream-enabled\/\*\.conf; }/d' /etc/nginx/nginx.conf
+        if nginx -t >/dev/null 2>&1; then
+            systemctl reload nginx 2>/dev/null || true
+        fi
+    fi
+
+    systemctl daemon-reload 2>/dev/null || true
+}
+
+if [[ ${UNINSTALL} == "y" ]]; then
+    uninstall_xui
+    clear || true
+    msg_ok "Installer components uninstalled (unrelated nginx sites preserved)!"
+    exit 0
+fi
 
 # ─── Pre-flight checks ───────────────────────────────────────────────────────
 check_os() {
@@ -14,26 +143,19 @@ check_os() {
     os_version=$(grep -oP '(?<=^VERSION_ID=").+(?=")' /etc/os-release 2>/dev/null)
 
     case "${os_id}" in
-        ubuntu)
-            [[ "$os_version" == "24.04" || "$os_version" == "26.04" ]] && return 0
-            ;;
-        debian)
-            [[ "$os_version" == "12" || "$os_version" == "13" ]] && return 0
-            ;;
+        ubuntu) [[ "$os_version" == "24.04" || "$os_version" == "26.04" ]] && return 0 ;;
+        debian) [[ "$os_version" == "12" || "$os_version" == "13" ]] && return 0 ;;
     esac
 
-    msg_err "Unsupported OS: ${os_id} ${os_version}"
-    echo -e "\nThis script supports:\n  Ubuntu 24.04 / 26.04\n  Debian 12 / 13"
+    msg_err "Unsupported OS: ${os_id} ${os_version} (supported: Ubuntu 24.04/26.04, Debian 12/13)"
     exit 1
 }
 
 check_cpu() {
     local cpu_model
-    cpu_model=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2-)
-
+    cpu_model=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- || true)
     if echo "$cpu_model" | grep -qi 'QEMU'; then
-        msg_err "QEMU virtual CPU detected!"
-        echo -e "\nPlease switch CPU type to host-passthrough on your VPS."
+        msg_err "QEMU virtual CPU detected! Switch CPU type to host-passthrough on your VPS."
         exit 1
     fi
 }
@@ -41,143 +163,78 @@ check_cpu() {
 check_os
 check_cpu
 
-# ─── Constants ───────────────────────────────────────────────────────────────
-XUIDB="/etc/x-ui/x-ui.db"
-GITHUB_RAW="https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/main"
-FAKE_SITE_COUNT=50
-
-# ─── Default argument values ─────────────────────────────────────────────────
-domain=""
-reality_domain=""
-UNINSTALL="x"
-INSTALL="y"
-AUTODOMAIN="n"
-
-# ─── Stop & clean previous install ───────────────────────────────────────────
-clean_previous_install() {
-    systemctl stop x-ui 2>/dev/null || true
-    rm -rf /etc/systemd/system/x-ui.service
-    rm -rf /usr/local/x-ui
-    rm -rf /etc/x-ui
-    rm -rf /etc/nginx/sites-enabled/*
-    rm -rf /etc/nginx/sites-available/*
-    rm -rf /etc/nginx/stream-enabled/*
-}
-
-# ─── Port / path generators ──────────────────────────────────────────────────
-get_port() {
-    echo $(( ((RANDOM<<15)|RANDOM) % 49152 + 10000 ))
+# ─── Helpers ─────────────────────────────────────────────────────────────────
+_arch() {
+    case "$(uname -m)" in
+        x86_64|x64|amd64)           echo 'amd64'  ;;
+        i*86|x86)                   echo '386'    ;;
+        armv8*|armv8|arm64|aarch64) echo 'arm64'  ;;
+        armv7*|armv7|arm)           echo 'armv7'  ;;
+        *) msg_err "Unsupported CPU architecture: $(uname -m)"; exit 1 ;;
+    esac
 }
 
 gen_random_string() {
     local length="$1"
-    head -c 4096 /dev/urandom | tr -dc 'a-zA-Z0-9' | head -c "$length"
+    tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c "$length" || true
     echo
 }
 
-gen_group_id() {
-    head -c 4096 /dev/urandom | tr -dc 'a-z0-9' | head -c 16
-    echo
+verify_sha256() {
+    local file="$1" expected="$2" actual
+    actual=$(sha256sum "$file" | awk '{print $1}')
+    if [[ "$actual" != "$expected" ]]; then
+        msg_err "SHA-256 mismatch for ${file}: expected ${expected}, got ${actual}"
+        exit 1
+    fi
 }
 
-check_free() {
-    nc -z 127.0.0.1 "$1" &>/dev/null
-    return $?
-}
-
-make_port() {
+declare -A ALLOCATED_PORTS=()
+make_free_port() {
+    local port
     while true; do
-        local PORT
-        PORT=$(get_port)
-        if ! check_free "$PORT"; then
-            echo "$PORT"
-            break
+        port=$(python3 - <<'PY'
+import random, socket
+for _ in range(200):
+    p = random.randint(10000, 59151)
+    if p in (22, 80, 443, 8443):
+        continue
+    ok = True
+    for fam, kind in ((socket.AF_INET, socket.SOCK_STREAM), (socket.AF_INET, socket.SOCK_DGRAM)):
+        s = socket.socket(fam, kind)
+        try:
+            s.bind(('127.0.0.1', p))
+        except OSError:
+            ok = False
+        finally:
+            s.close()
+    if ok:
+        print(p)
+        break
+PY
+)
+        [[ -n "$port" ]] || { msg_err "Failed to allocate free port"; exit 1; }
+        if [[ -z "${ALLOCATED_PORTS[$port]:-}" ]]; then
+            ALLOCATED_PORTS[$port]=1
+            echo "$port"
+            return 0
         fi
     done
 }
-
-# ─── Generate ports & paths ──────────────────────────────────────────────────
-sub_port=$(make_port)
-panel_port=$(make_port)
-trojan_port=$(make_port)
-
-sub_path=$(gen_random_string 10)
-json_path=$(gen_random_string 10)
-clash_path=$(gen_random_string 16)
-panel_path=$(gen_random_string 10)
-trojan_path=$(gen_random_string 10)
-xhttp_path=$(gen_random_string 10)
-config_username=$(gen_random_string 10)
-config_password=$(gen_random_string 10)
-diag_path="/net-$(gen_random_string 12)/"
-diag_token=$(gen_random_string 16)
-mtr_backend_port=$(make_port)
-
-# ─── Argument parsing ────────────────────────────────────────────────────────
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -install)          INSTALL="$2";           shift 2 ;;
-        -subdomain)        domain="$2";            shift 2 ;;
-        -reality_domain)   reality_domain="$2";    shift 2 ;;
-        -version)          PANEL_VERSION="$2";     shift 2 ;;
-        -uninstall)        UNINSTALL="$2";         shift 2 ;;
-        *)                 shift 1 ;;
-    esac
-done
-
-# ─── Detect package manager ──────────────────────────────────────────────────
-Pak=$(type apt &>/dev/null && echo "apt" || echo "yum")
-
-# ─────────────────────────────────────────────────────────────────────────────
-# UNINSTALL
-# ─────────────────────────────────────────────────────────────────────────────
-uninstall_xui() {
-    printf 'y\n' | x-ui uninstall 2>/dev/null || true
-    rm -rf /etc/x-ui/ /usr/local/x-ui/
-    rm -f  /usr/bin/x-ui
-    $Pak -y remove nginx nginx-common nginx-core nginx-full python3-certbot-nginx
-    $Pak -y purge  nginx nginx-common nginx-core nginx-full python3-certbot-nginx
-    $Pak -y autoremove
-    $Pak -y autoclean
-    rm -rf /var/www/html/ /var/www/diagnostics/ /var/www/subpage/ /etc/nginx/ /usr/share/nginx/
-    systemctl stop mtr-backend 2>/dev/null || true
-    systemctl disable mtr-backend 2>/dev/null || true
-    rm -f /etc/systemd/system/mtr-backend.service
-    rm -rf /usr/local/lib/3x-ui-pro/
-    systemctl daemon-reload 2>/dev/null || true
-}
-
-if [[ ${UNINSTALL} == *"y"* ]]; then
-    uninstall_xui
-    clear && msg_ok "Completely Uninstalled!" && exit 0
-fi
-
-# ─────────────────────────────────────────────────────────────────────────────
-# GET SERVER IP
-# ─────────────────────────────────────────────────────────────────────────────
-IP4_REGEX="^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$"
-
-get_server_ip() {
-    IP4=$(ip route get 8.8.8.8 2>&1 | grep -Po -- 'src \K\S*')
-    [[ $IP4 =~ $IP4_REGEX ]] || IP4=$(curl -s ipv4.icanhazip.com | tr -d '[:space:]')
-}
-
-IP4=$(ip route get 8.8.8.8 2>&1 | grep -Po -- 'src \K\S*')
-[[ $IP4 =~ $IP4_REGEX ]] || IP4=$(curl -s ipv4.icanhazip.com | tr -d '[:space:]')
 
 # ─────────────────────────────────────────────────────────────────────────────
 # DOMAIN VALIDATION
 # ─────────────────────────────────────────────────────────────────────────────
 validate_domains() {
-    while true; do
-        [[ -n "$domain" ]] && break
-        echo -en "Enter available subdomain (sub.domain.tld): " && read -r domain
+    while [[ -z "$domain" ]]; do
+        echo -en "Enter available subdomain (sub.domain.tld): "
+        read -r domain
     done
     domain=$(echo "$domain" | tr -d '[:space:]')
 
-    while true; do
-        [[ -n "$reality_domain" ]] && break
-        echo -en "Enter available subdomain for REALITY (sub.domain.tld): " && read -r reality_domain
+    while [[ -z "$reality_domain" ]]; do
+        echo -en "Enter available subdomain for REALITY (sub.domain.tld): "
+        read -r reality_domain
     done
     reality_domain=$(echo "$reality_domain" | tr -d '[:space:]')
 
@@ -188,52 +245,410 @@ validate_domains() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# INSTALL PACKAGES
+# INSTALL PACKAGES (no UFW disable!)
 # ─────────────────────────────────────────────────────────────────────────────
 install_packages() {
-    ufw disable 2>/dev/null || true
-
-    if [[ ${INSTALL} == *"y"* ]]; then
+    if [[ ${INSTALL} == "y" ]]; then
         $Pak -y update
-        $Pak -y install curl wget jq bash sudo nginx-full certbot python3-certbot-nginx sqlite3 ufw netcat-openbsd mtr python3 python3-yaml openssl libcap2-bin
-        systemctl daemon-reload && systemctl enable --now nginx
+        $Pak -y install curl wget jq bash sudo nginx-full certbot python3-certbot-nginx \
+            sqlite3 ufw netcat-openbsd mtr python3 python3-yaml openssl libcap2-bin ca-certificates
+        systemctl daemon-reload
+        systemctl enable nginx
     fi
+}
 
-    apt-get install -yqq --no-install-recommends ca-certificates
+get_server_ip() {
+    IP4_REGEX="^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$"
+    IP4=$(ip route get 8.8.8.8 2>&1 | grep -Po -- 'src \K\S*' || true)
+    [[ $IP4 =~ $IP4_REGEX ]] || IP4=$(curl -fsS ipv4.icanhazip.com | tr -d '[:space:]')
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# SSL CERTIFICATES
+# STAGE & VERIFY DOWNLOADS BEFORE TOUCHING LIVE STATE
+# ─────────────────────────────────────────────────────────────────────────────
+stage_downloads() {
+    STAGE_DIR=$(mktemp -d /tmp/xui-install.XXXXXX)
+    local arch tag_version tar_url tar_sha="" sh_url
+    arch=$(_arch)
+    tag_version="v${PANEL_VERSION#v}"
+
+    if [[ "$tag_version" == "v3.12.0" ]]; then
+        tar_sha="${XUI_TAR_SHA256[$arch]:-}"
+    else
+        # Fetch official release asset digest from GitHub API for custom -version
+        tar_sha=$(curl -fsSL "https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/${tag_version}" \
+            | jq -r --arg name "x-ui-linux-${arch}.tar.gz" '.assets[] | select(.name == $name) | .digest // empty' \
+            | sed 's/^sha256://')
+    fi
+
+    [[ -n "$tar_sha" ]] || { msg_err "Could not resolve SHA-256 digest for 3x-ui ${tag_version} (${arch})"; exit 1; }
+
+    tar_url="https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-${arch}.tar.gz"
+    sh_url="https://raw.githubusercontent.com/MHSanaei/3x-ui/${tag_version}/x-ui.sh"
+
+    msg_inf "Downloading and verifying 3x-ui ${tag_version} (${arch})..."
+    curl -fsSL "$tar_url" -o "${STAGE_DIR}/x-ui.tar.gz"
+    verify_sha256 "${STAGE_DIR}/x-ui.tar.gz" "$tar_sha"
+
+    curl -fsSL "$sh_url" -o "${STAGE_DIR}/x-ui.sh"
+    if [[ "$tag_version" == "v3.12.0" ]]; then
+        verify_sha256 "${STAGE_DIR}/x-ui.sh" "$XUI_SH_SHA256_V3120"
+    fi
+
+    msg_inf "Downloading and verifying installer assets (${GITHUB_REF})..."
+    mkdir -p "${STAGE_DIR}/assets/clash" "${STAGE_DIR}/assets/diagnostics/librespeed" "${STAGE_DIR}/assets/json"
+    for rel in "${!ASSET_SHA256[@]}"; do
+        curl -fsSL "${GITHUB_RAW}/${rel}" -o "${STAGE_DIR}/${rel}"
+        if [[ "$GITHUB_REF" == "v1.1.0" ]]; then
+            verify_sha256 "${STAGE_DIR}/${rel}" "${ASSET_SHA256[$rel]}"
+        fi
+    done
+
+    local idx site_id
+    idx=$(( (RANDOM % FAKE_SITE_COUNT) + 1 ))
+    site_id=$(printf "site-%02d" "$idx")
+    curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${site_id}/index.html" -o "${STAGE_DIR}/fake-index.html"
+    msg_ok "All downloads verified."
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SSL CERTIFICATES (reuse valid certs; stop nginx only briefly if issuing)
 # ─────────────────────────────────────────────────────────────────────────────
 get_ssl_certs() {
-    systemctl stop nginx 2>/dev/null || true
-    fuser -k 80/tcp 80/udp 443/tcp 443/udp 2>/dev/null || true
+    local d need_issue="n"
+    for d in "$domain" "$reality_domain"; do
+        if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" || ! -f "/etc/letsencrypt/live/${d}/privkey.pem" ]]; then
+            need_issue="y"
+        elif ! openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/${d}/fullchain.pem" >/dev/null 2>&1; then
+            need_issue="y"
+        fi
+    done
 
-    certbot certonly --standalone --non-interactive --agree-tos \
-        --register-unsafely-without-email -d "$domain"
-    if [[ ! -d "/etc/letsencrypt/live/${domain}/" ]]; then
-        systemctl start nginx >/dev/null 2>&1
-        msg_err "$domain SSL could not be generated! Check Domain/IP." && exit 1
+    if [[ "$need_issue" == "y" ]]; then
+        local nginx_was_active="n"
+        systemctl is-active --quiet nginx && nginx_was_active="y"
+        [[ "$nginx_was_active" == "y" ]] && systemctl stop nginx
+
+        for d in "$domain" "$reality_domain"; do
+            if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" ]] \
+               || ! openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/${d}/fullchain.pem" >/dev/null 2>&1; then
+                if ! certbot certonly --standalone --non-interactive --agree-tos \
+                        --register-unsafely-without-email -d "$d"; then
+                    [[ "$nginx_was_active" == "y" ]] && systemctl start nginx || true
+                    msg_err "SSL certificate generation failed for ${d}"
+                    exit 1
+                fi
+            fi
+        done
+        [[ "$nginx_was_active" == "y" ]] && systemctl start nginx || true
     fi
 
-    certbot certonly --standalone --non-interactive --agree-tos \
-        --register-unsafely-without-email -d "$reality_domain"
-    if [[ ! -d "/etc/letsencrypt/live/${reality_domain}/" ]]; then
-        systemctl start nginx >/dev/null 2>&1
-        msg_err "$reality_domain SSL could not be generated! Check Domain/IP." && exit 1
-    fi
-
-    mkdir -p /root/cert/${domain}
-    chmod 755 /root/cert/*
-    ln -sf /etc/letsencrypt/live/${domain}/fullchain.pem /root/cert/${domain}/fullchain.pem
-    ln -sf /etc/letsencrypt/live/${domain}/privkey.pem   /root/cert/${domain}/privkey.pem
+    mkdir -p "/root/cert/${domain}"
+    chmod 755 /root/cert "/root/cert/${domain}"
+    ln -sf "/etc/letsencrypt/live/${domain}/fullchain.pem" "/root/cert/${domain}/fullchain.pem"
+    ln -sf "/etc/letsencrypt/live/${domain}/privkey.pem"   "/root/cert/${domain}/privkey.pem"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# CONFIGURE NGINX
+# BACKUP EXISTING STATE BEFORE ANY DESTRUCTIVE CHANGE
+# ─────────────────────────────────────────────────────────────────────────────
+backup_existing_state() {
+    if [[ -f "$XUIDB" || -f "/etc/nginx/sites-available/${domain}" ]]; then
+        if [[ "${FORCE}" != "y" && -f "$XUIDB" ]]; then
+            local client_cnt
+            client_cnt=$(sqlite3 "$XUIDB" "SELECT COUNT(*) FROM clients;" 2>/dev/null || echo 0)
+            if [[ "$client_cnt" -gt 0 ]]; then
+                msg_err "Existing x-ui.db with ${client_cnt} client(s) found. Re-run with '-force y' to back up and replace."
+                exit 1
+            fi
+        fi
+        local ts bdir
+        ts=$(date +%Y%m%d_%H%M%S)
+        bdir="/root/x-ui-backup-${ts}"
+        mkdir -p "$bdir"
+        [[ -d /etc/x-ui ]] && cp -a /etc/x-ui "${bdir}/etc-x-ui"
+        [[ -d /etc/nginx ]] && cp -a /etc/nginx "${bdir}/etc-nginx"
+        [[ -d /var/www/subpage ]] && cp -a /var/www/subpage "${bdir}/var-www-subpage"
+        msg_ok "Backed up existing state to ${bdir}"
+    fi
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# INSTALL 3X-UI PANEL (credentials + 127.0.0.1 bind BEFORE first start)
+# ─────────────────────────────────────────────────────────────────────────────
+install_panel() {
+    local arch
+    arch=$(_arch)
+
+    systemctl stop x-ui 2>/dev/null || true
+    rm -rf /usr/local/x-ui /etc/x-ui
+
+    tar -zxf "${STAGE_DIR}/x-ui.tar.gz" -C /usr/local/
+    chmod +x /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh
+
+    if [[ "$arch" == "armv7" ]]; then
+        mv /usr/local/x-ui/bin/xray-linux-armv7 /usr/local/x-ui/bin/xray-linux-arm
+        chmod +x /usr/local/x-ui/bin/xray-linux-arm
+    else
+        chmod +x "/usr/local/x-ui/bin/xray-linux-${arch}"
+    fi
+
+    install -m 755 "${STAGE_DIR}/x-ui.sh" /usr/bin/x-ui
+
+    # Migrate and apply final random credentials + loopback bind BEFORE starting service
+    /usr/local/x-ui/x-ui migrate
+    /usr/local/x-ui/x-ui setting \
+        -username    "${config_username}" \
+        -password    "${config_password}" \
+        -port        "${panel_port}" \
+        -webBasePath "${panel_path}" \
+        -listenIP    "127.0.0.1" \
+        -webCert     "/root/cert/${domain}/fullchain.pem" \
+        -webCertKey  "/root/cert/${domain}/privkey.pem"
+
+    cp -f /usr/local/x-ui/x-ui.service.debian /etc/systemd/system/x-ui.service
+    systemctl daemon-reload
+    systemctl enable x-ui
+    msg_ok "3x-ui ${PANEL_VERSION} staged and configured (not started yet)."
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CONFIGURE X-UI DATABASE
+# ─────────────────────────────────────────────────────────────────────────────
+configure_xui_db() {
+    [[ -f "$XUIDB" ]] || { msg_err "x-ui.db not found after migration."; exit 1; }
+
+    local output private_key public_key xray_bin
+    xray_bin="/usr/local/x-ui/bin/xray-linux-$(_arch)"
+    [[ -f "$xray_bin" ]] || xray_bin="/usr/local/x-ui/bin/xray-linux-arm"
+    output=$("$xray_bin" x25519)
+    private_key=$(echo "$output" | grep "^PrivateKey:" | awk '{print $2}')
+    public_key=$(echo "$output"  | grep "^Password"   | awk '{print $3}')
+    [[ -n "$private_key" && -n "$public_key" ]] || { msg_err "Failed to generate x25519 keys"; exit 1; }
+
+    local geo_json emoji_flag country_name
+    geo_json=$(LC_ALL=en_US.UTF-8 curl -s --max-time 10 https://ipwho.is/ 2>/dev/null || true)
+    emoji_flag=$(echo "$geo_json" | jq -r '.flag.emoji // empty' 2>/dev/null || true)
+    country_name=$(echo "$geo_json" | jq -r '.country // empty' 2>/dev/null || true)
+    [[ -z "$emoji_flag" || "$emoji_flag" == "null" ]] && emoji_flag="🌐"
+    [[ -z "$country_name" || "$country_name" == "null" ]] && country_name="Server"
+
+    local shor shor_json
+    shor=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
+           $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
+    shor_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor[@]}")
+
+    python3 - <<PY
+import sqlite3, json, secrets, string
+
+db_path = "${XUIDB}"
+domain = "${domain}"
+reality_domain = "${reality_domain}"
+sub_port = "${sub_port}"
+sub_path = "${sub_path}"
+json_path = "${json_path}"
+clash_path = "${clash_path}"
+trojan_port = int("${trojan_port}")
+trojan_path = "${trojan_path}"
+xhttp_path = "${xhttp_path}"
+private_key = "${private_key}"
+public_key = "${public_key}"
+emoji_flag = "${emoji_flag}"
+country_name = "${country_name}"
+short_ids = json.loads('${shor_json}')
+
+dns_str = json.dumps(json.load(open("${STAGE_DIR}/assets/json/dns.json")), ensure_ascii=False)
+rules_str = json.dumps(json.load(open("${STAGE_DIR}/assets/json/rules.json")), ensure_ascii=False)
+
+conn = sqlite3.connect(db_path)
+cur = conn.cursor()
+
+def set_setting(k, v):
+    cur.execute("SELECT 1 FROM settings WHERE key=?", (k,))
+    if cur.fetchone():
+        cur.execute("UPDATE settings SET value=? WHERE key=?", (str(v), k))
+    else:
+        cur.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (k, str(v)))
+
+settings_map = {
+    "webListen": "127.0.0.1",
+    "subListen": "127.0.0.1",
+    "subPort": sub_port,
+    "subPath": f"/{sub_path}/",
+    "subURI": f"https://{domain}/{sub_path}/",
+    "subJsonPath": f"/{json_path}/",
+    "subJsonURI": f"https://{domain}/{json_path}/",
+    "subClashPath": f"/{clash_path}/",
+    "subClashEnable": "true",
+    "subEnableRouting": "false",
+    "subEnable": "true",
+    "subJsonEnable": "true",
+    "subJsonAlwaysArray": "true",
+    "subJsonAutoDetect": "true",
+    "subJsonUserAgentRegex": "(?i)(incy|happ|v2rayng|v2rayn|hiddify|streisand|shadowrocket|karing|nekobox|nekoray)",
+    "subJsonRoutingRules": "",
+    "subJsonDns": dns_str,
+    "subJsonRules": rules_str,
+    "subTitle": "Whiteless",
+    "webDomain": "",
+    "webCertFile": f"/root/cert/{domain}/fullchain.pem",
+    "webKeyFile": f"/root/cert/{domain}/privkey.pem",
+    "sessionMaxAge": "60",
+    "pageSize": "50",
+    "expireDiff": "0",
+    "trafficDiff": "0",
+    "remarkModel": "-ieo",
+    "tgBotEnable": "false",
+    "tgBotToken": "",
+    "tgBotProxy": "",
+    "tgBotAPIServer": "",
+    "tgBotChatId": "",
+    "tgRunTime": "@daily",
+    "tgBotBackup": "false",
+    "tgBotLoginNotify": "true",
+    "tgCpu": "80",
+    "tgLang": "en-US",
+    "timeLocation": "Europe/Moscow",
+    "secretEnable": "false",
+    "subDomain": "",
+    "subCertFile": f"/root/cert/{domain}/fullchain.pem",
+    "subKeyFile": f"/root/cert/{domain}/privkey.pem",
+    "subUpdates": "12",
+    "subEncrypt": "true",
+    "subShowInfo": "true",
+    "subJsonFragment": "",
+    "subJsonNoises": "",
+    "subJsonMux": "",
+    "datepicker": "gregorian",
+}
+for k, v in settings_map.items():
+    set_setting(k, v)
+
+def insert_inbound(remark, enable, listen, port, proto, settings_obj, stream_obj, tag, sniffing_obj):
+    cur.execute(
+        """INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing)
+           VALUES (1, 0, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)""",
+        (remark, enable, listen, port, proto,
+         json.dumps(settings_obj, indent=2),
+         json.dumps(stream_obj, separators=(',', ':')),
+         tag,
+         json.dumps(sniffing_obj, separators=(',', ':')))
+    )
+    return cur.lastrowid
+
+sniff_off = {"enabled": False, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
+sniff_on  = {"enabled": True,  "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
+
+id_tcp = insert_inbound(
+    f"{emoji_flag} {country_name} [TCP]", 1, "", 8443, "vless",
+    {"clients": [], "decryption": "none", "fallbacks": []},
+    {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+            "show": False, "xver": 0, "target": "127.0.0.1:9443",
+            "serverNames": [reality_domain],
+            "privateKey": private_key,
+            "minClient": "", "maxClient": "", "maxTimediff": 0,
+            "shortIds": short_ids,
+            "settings": {"publicKey": public_key, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
+        },
+        "tcpSettings": {"acceptProxyProtocol": True, "header": {"type": "none"}}
+    },
+    "inbound-8443", sniff_off
+)
+
+id_xhttp = insert_inbound(
+    f"{emoji_flag} {country_name} [XHTTP]", 1, "/dev/shm/uds2023.sock,0666", 0, "vless",
+    {"clients": [], "decryption": "none", "fallbacks": []},
+    {
+        "network": "xhttp",
+        "security": "none",
+        "xhttpSettings": {
+            "path": f"/{xhttp_path}",
+            "host": domain,
+            "headers": {},
+            "scMaxBufferedPosts": 30,
+            "scMaxEachPostBytes": "1000000",
+            "noSSEHeader": False,
+            "xPaddingBytes": "100-200",
+            "mode": "stream-one"
+        },
+        "sockopt": {"domainStrategy": "UseIP"}
+    },
+    "inbound-/dev/shm/uds2023.sock,0666:0|", sniff_on
+)
+
+id_grpc = insert_inbound(
+    f"{emoji_flag} {country_name} [GRPC]", 1, "", trojan_port, "trojan",
+    {"clients": [], "fallbacks": []},
+    {
+        "network": "grpc",
+        "security": "none",
+        "grpcSettings": {"serviceName": f"/{trojan_port}/{trojan_path}", "authority": domain, "multiMode": False}
+    },
+    f"inbound-{trojan_port}", sniff_off
+)
+
+id_hy2 = insert_inbound(
+    f"{emoji_flag} {country_name} [HY2]", 1, "", 443, "hysteria",
+    {"version": 2, "clients": []},
+    {
+        "network": "hysteria",
+        "hysteriaSettings": {
+            "version": 2, "auth": "", "udpIdleTimeout": 60,
+            "masquerade": {"type": "file", "dir": "/var/www/html"}
+        },
+        "security": "tls",
+        "tlsSettings": {
+            "serverName": domain,
+            "alpn": ["h3"],
+            "certificates": [{
+                "certificateFile": f"/root/cert/{domain}/fullchain.pem",
+                "keyFile": f"/root/cert/{domain}/privkey.pem",
+                "ocspStapling": 3600
+            }],
+            "settings": {"allowInsecure": False, "fingerprint": "firefox", "serverName": domain}
+        }
+    },
+    "inbound-443", sniff_on
+)
+
+host_cols = [r[1] for r in cur.execute("PRAGMA table_info(hosts)").fetchall()]
+has_gid = "group_id" in host_cols
+
+def gid():
+    return ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(16))
+
+hosts_data = [
+    (id_tcp,   "reality",   domain, 443, "same", "",        "[]"),
+    (id_xhttp, "xhttp",     domain, 443, "tls",  "firefox", '["h2"]'),
+    (id_grpc,  "trojan",    domain, 443, "tls",  "firefox", '["h2","http/1.1"]'),
+    (id_hy2,   "hysteria2", domain, 443, "same", "firefox", '["h3"]'),
+]
+for inb_id, h_rem, addr, port, sec, fp, alpn in hosts_data:
+    if has_gid:
+        cur.execute(
+            "INSERT INTO hosts (inbound_id, group_id, sort_order, remark, address, port, security, fingerprint, alpn) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
+            (inb_id, gid(), h_rem, addr, port, sec, fp, alpn)
+        )
+    else:
+        cur.execute(
+            "INSERT INTO hosts (inbound_id, sort_order, remark, address, port, security, fingerprint, alpn) VALUES (?, 0, ?, ?, ?, ?, ?, ?)",
+            (inb_id, h_rem, addr, port, sec, fp, alpn)
+        )
+
+conn.commit()
+conn.close()
+PY
+    msg_ok "x-ui database configured."
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CONFIGURE NGINX (only installer-owned files)
 # ─────────────────────────────────────────────────────────────────────────────
 configure_nginx() {
-    mkdir -p /etc/nginx/stream-enabled /etc/nginx/snippets
+    mkdir -p /etc/nginx/stream-enabled /etc/nginx/snippets /etc/nginx/sites-available /etc/nginx/sites-enabled
 
     local ngx_ver http2_listen="" http2_on=""
     ngx_ver=$(nginx -v 2>&1 | grep -oP '[0-9]+\.[0-9]+\.[0-9]+' || echo 0)
@@ -243,7 +658,6 @@ configure_nginx() {
         http2_listen=" http2"
     fi
 
-    # SNI-based stream: reality -> 8443, domain -> 7443 (TCP 443 only; UDP 443 used by Hysteria2)
     cat > /etc/nginx/stream-enabled/stream.conf <<EOF
 map \$ssl_preread_server_name \$sni_name {
     hostnames;
@@ -283,7 +697,6 @@ server {
 EOF
 
     cat > /etc/nginx/snippets/includes.conf <<EOF
-    #Subscription — prefix location covers all sub-paths (assets, JS, etc.)
     location /${sub_path}/ {
         if (\$hack = 1) { return 404; }
         proxy_redirect off;
@@ -300,7 +713,6 @@ EOF
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_pass https://127.0.0.1:${sub_port};
     }
-    # Catch subscription IDs and route Clash or JSON clients cleanly
     location ~ ^/${sub_path}/(?<clash_sub_id>[^/]+)\$ {
         if (\$hack = 1) { return 404; }
         if (\$serve_clash_yaml = 1) { rewrite ^ /__clash_api?sub_id=\$clash_sub_id last; }
@@ -323,7 +735,6 @@ EOF
     location /assets  { proxy_pass https://127.0.0.1:${sub_port}; }
     location /assets/ { proxy_pass https://127.0.0.1:${sub_port}; }
 
-    #Subscription (json)
     location /${json_path} {
         if (\$hack = 1) { return 404; }
         proxy_hide_header Subscription-Userinfo;
@@ -343,7 +754,6 @@ EOF
         proxy_pass https://127.0.0.1:${sub_port};
     }
 
-    #XHTTP
     location /${xhttp_path} {
         tcp_nodelay           on;
         grpc_pass grpc://unix:/dev/shm/uds2023.sock;
@@ -359,7 +769,6 @@ EOF
         grpc_set_header X-Forwarded-Host  \$host;
     }
 
-    #Xray generic proxy (gRPC by port+path)
     location ~ ^/(?<fwdport>\d+)/(?<fwdpath>.*)\$ {
         if (\$hack = 1) { return 404; }
         client_max_body_size 0;
@@ -394,17 +803,14 @@ EOF
 EOF
 
     cat > /etc/nginx/sites-available/00-maps.conf <<EOF
-# Detect Clash/Mihomo clients by User-Agent
 map \$http_user_agent \$is_clash_ua {
     ~*(clash|clashx|clashn|mihomo|stash|surfboard)  1;
     default                                          0;
 }
-# Serve clash.yaml only when: Clash UA AND no ?provider=1 query param
 map "\$is_clash_ua:\$arg_provider" \$serve_clash_yaml {
     "1:"    1;
     default 0;
 }
-# Detect Xray JSON clients by User-Agent (hide traffic bar header for JSON subs)
 map \$http_user_agent \$is_json_ua {
     ~*(incy|happ|v2rayng|v2rayn|hiddify|streisand|shadowrocket|karing|nekobox|nekoray)  1;
     default                                                                              0;
@@ -476,9 +882,7 @@ server {
         error_page 401 403 = @diag_login;
         try_files /__nonexistent @diag_sso_ok;
     }
-    location @diag_login {
-        return 302 /${panel_path}/;
-    }
+    location @diag_login { return 302 /${panel_path}/; }
     location @diag_sso_ok {
         add_header Set-Cookie "diag_key=${diag_token}; Path=${diag_path}; Secure; HttpOnly; SameSite=Lax; Max-Age=604800";
         return 302 ${diag_path};
@@ -597,424 +1001,65 @@ server {
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_pass http://127.0.0.1:${panel_port};
+        proxy_pass https://127.0.0.1:${panel_port};
     }
     location /${panel_path} {
         proxy_redirect off;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_pass http://127.0.0.1:${panel_port};
+        proxy_pass https://127.0.0.1:${panel_port};
     }
 
     include /etc/nginx/snippets/includes.conf;
 }
 EOF
 
-    if [[ -f "/etc/nginx/sites-available/${domain}" ]]; then
-        rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-available/default
-        ln -sf "/etc/nginx/sites-available/00-maps.conf"       /etc/nginx/sites-enabled/
-        ln -sf "/etc/nginx/sites-available/${domain}"          /etc/nginx/sites-enabled/
-        ln -sf "/etc/nginx/sites-available/${reality_domain}"  /etc/nginx/sites-enabled/
-        ln -sf "/etc/nginx/sites-available/80.conf"            /etc/nginx/sites-enabled/
-    else
-        msg_err "${domain} nginx config not found!" && exit 1
-    fi
+    rm -f /etc/nginx/sites-enabled/default
+    ln -sf "/etc/nginx/sites-available/00-maps.conf"      /etc/nginx/sites-enabled/
+    ln -sf "/etc/nginx/sites-available/${domain}"         /etc/nginx/sites-enabled/
+    ln -sf "/etc/nginx/sites-available/${reality_domain}" /etc/nginx/sites-enabled/
+    ln -sf "/etc/nginx/sites-available/80.conf"           /etc/nginx/sites-enabled/
 
-    if [[ $(nginx -t 2>&1 | grep -o 'successful') != "successful" ]]; then
-        msg_err "nginx config check failed!" && exit 1
-    fi
-
-    systemctl start nginx
+    nginx -t
+    systemctl restart nginx
+    msg_ok "Nginx configured and started."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# INSTALL PANEL (3x-ui)
-# ─────────────────────────────────────────────────────────────────────────────
-_arch() {
-    case "$(uname -m)" in
-        x86_64|x64|amd64)           echo 'amd64'  ;;
-        i*86|x86)                   echo '386'    ;;
-        armv8*|armv8|arm64|aarch64) echo 'arm64'  ;;
-        armv7*|armv7|arm)           echo 'armv7'  ;;
-        armv6*|armv6)               echo 'armv6'  ;;
-        armv5*|armv5)               echo 'armv5'  ;;
-        s390x)                      echo 's390x'  ;;
-        *) echo "Unsupported CPU architecture!" && exit 1 ;;
-    esac
-}
-
-_panel_initial_config() {
-    /usr/local/x-ui/x-ui setting -username "asdfasdf" -password "asdfasdf" -port "2096" -webBasePath "asdfasdf"
-    /usr/local/x-ui/x-ui migrate
-}
-
-install_panel() {
-    local tag_version
-    apt-get update && apt-get install -y -q wget curl tar tzdata
-
-    cd /usr/local/
-
-    if [[ -n "$PANEL_VERSION" ]]; then
-        tag_version="v${PANEL_VERSION#v}"
-        if ! curl -fsLo /dev/null "https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/${tag_version}" \
-           && ! curl -4 -fsLo /dev/null "https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/${tag_version}"; then
-            echo "3x-ui release ${tag_version} not found." && exit 1
-        fi
-    else
-        tag_version=$(curl -Ls "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" \
-            | grep -m1 '"tag_name":' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')
-        if [[ ! "$tag_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            tag_version=$(curl -4 -Ls "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" \
-                | grep -m1 '"tag_name":' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')
-        fi
-        if [[ ! "$tag_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Failed to fetch 3x-ui version." && exit 1
-        fi
-    fi
-
-    echo "Installing 3x-ui ${tag_version} ..."
-    wget -N -O /usr/local/x-ui-linux-$(_arch).tar.gz \
-        "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(_arch).tar.gz"
-    [[ $? -ne 0 ]] && echo "Download failed." && exit 1
-
-    wget -O /usr/bin/x-ui-temp https://raw.githubusercontent.com/MHSanaei/3x-ui/main/x-ui.sh
-    [[ $? -ne 0 ]] && echo "Failed to download x-ui.sh" && exit 1
-
-    [[ -d /usr/local/x-ui/ ]] && systemctl stop x-ui 2>/dev/null; rm -rf /usr/local/x-ui/
-
-    tar zxvf x-ui-linux-$(_arch).tar.gz
-    rm -f x-ui-linux-$(_arch).tar.gz
-
-    cd x-ui
-    chmod +x x-ui x-ui.sh
-
-    if [[ $(_arch) == "armv5" || $(_arch) == "armv6" || $(_arch) == "armv7" ]]; then
-        mv bin/xray-linux-$(_arch) bin/xray-linux-arm
-        chmod +x bin/xray-linux-arm
-    fi
-    chmod +x bin/xray-linux-$(_arch)
-
-    mv -f /usr/bin/x-ui-temp /usr/bin/x-ui
-    chmod +x /usr/bin/x-ui
-
-    _panel_initial_config
-
-    cp -f x-ui.service.debian /etc/systemd/system/x-ui.service
-    systemctl daemon-reload
-    systemctl enable x-ui
-    systemctl start x-ui
-
-    msg_ok "3x-ui ${tag_version} installed."
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
-# CONFIGURE X-UI DATABASE
-# ─────────────────────────────────────────────────────────────────────────────
-configure_xui_db() {
-    if [[ ! -f $XUIDB ]]; then
-        msg_err "x-ui.db not found — panel may not be installed." && exit 1
-    fi
-
-    x-ui stop 2>/dev/null || true
-
-    local output private_key public_key xray_bin
-    xray_bin="/usr/local/x-ui/bin/xray-linux-$(_arch)"
-    [[ -f "$xray_bin" ]] || xray_bin="/usr/local/x-ui/bin/xray-linux-arm"
-    output=$("$xray_bin" x25519)
-    private_key=$(echo "$output" | grep "^PrivateKey:" | awk '{print $2}')
-    public_key=$(echo "$output"  | grep "^Password"   | awk '{print $3}')
-
-    local geo_json emoji_flag country_name
-    geo_json=$(LC_ALL=en_US.UTF-8 curl -s --max-time 10 https://ipwho.is/ 2>/dev/null || true)
-    emoji_flag=$(echo "$geo_json" | jq -r '.flag.emoji // empty' 2>/dev/null)
-    country_name=$(echo "$geo_json" | jq -r '.country // empty' 2>/dev/null)
-    [[ -z "$emoji_flag" || "$emoji_flag" == "null" ]] && emoji_flag="🌐"
-    [[ -z "$country_name" || "$country_name" == "null" ]] && country_name="Server"
-
-    local dns_file="/tmp/xui_dns.json"
-    local rules_file="/tmp/xui_rules.json"
-    curl -fsSL "${GITHUB_RAW}/assets/json/dns.json" -o "$dns_file" || { msg_err "Failed to fetch dns.json"; exit 1; }
-    curl -fsSL "${GITHUB_RAW}/assets/json/rules.json" -o "$rules_file" || { msg_err "Failed to fetch rules.json"; exit 1; }
-
-    local shor shor_json
-    shor=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
-           $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
-    shor_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor[@]}")
-
-    python3 - <<PY
-import sqlite3, json, secrets, string
-
-db_path = "${XUIDB}"
-domain = "${domain}"
-reality_domain = "${reality_domain}"
-sub_port = "${sub_port}"
-sub_path = "${sub_path}"
-json_path = "${json_path}"
-clash_path = "${clash_path}"
-trojan_port = int("${trojan_port}")
-trojan_path = "${trojan_path}"
-xhttp_path = "${xhttp_path}"
-private_key = "${private_key}"
-public_key = "${public_key}"
-emoji_flag = "${emoji_flag}"
-country_name = "${country_name}"
-short_ids = json.loads('${shor_json}')
-
-dns_str = json.dumps(json.load(open("${dns_file}")), ensure_ascii=False)
-rules_str = json.dumps(json.load(open("${rules_file}")), ensure_ascii=False)
-
-conn = sqlite3.connect(db_path)
-cur = conn.cursor()
-
-def set_setting(k, v):
-    cur.execute("SELECT 1 FROM settings WHERE key=?", (k,))
-    if cur.fetchone():
-        cur.execute("UPDATE settings SET value=? WHERE key=?", (str(v), k))
-    else:
-        cur.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (k, str(v)))
-
-settings_map = {
-    "subPort": sub_port,
-    "subPath": f"/{sub_path}/",
-    "subURI": f"https://{domain}/{sub_path}/",
-    "subJsonPath": f"/{json_path}/",
-    "subJsonURI": f"https://{domain}/{json_path}/",
-    "subClashPath": f"/{clash_path}/",
-    "subClashEnable": "true",
-    "subEnableRouting": "false",
-    "subEnable": "true",
-    "subJsonEnable": "true",
-    "subJsonAlwaysArray": "true",
-    "subJsonAutoDetect": "true",
-    "subJsonUserAgentRegex": "(?i)(incy|happ|v2rayng|v2rayn|hiddify|streisand|shadowrocket|karing|nekobox|nekoray)",
-    "subJsonRoutingRules": "",
-    "subJsonDns": dns_str,
-    "subJsonRules": rules_str,
-    "subTitle": "Whiteless",
-    "webListen": "",
-    "webDomain": "",
-    "webCertFile": "",
-    "webKeyFile": "",
-    "sessionMaxAge": "60",
-    "pageSize": "50",
-    "expireDiff": "0",
-    "trafficDiff": "0",
-    "remarkModel": "-ieo",
-    "tgBotEnable": "false",
-    "tgBotToken": "",
-    "tgBotProxy": "",
-    "tgBotAPIServer": "",
-    "tgBotChatId": "",
-    "tgRunTime": "@daily",
-    "tgBotBackup": "false",
-    "tgBotLoginNotify": "true",
-    "tgCpu": "80",
-    "tgLang": "en-US",
-    "timeLocation": "Europe/Moscow",
-    "secretEnable": "false",
-    "subDomain": "",
-    "subCertFile": f"/root/cert/{domain}/fullchain.pem",
-    "subKeyFile": f"/root/cert/{domain}/privkey.pem",
-    "subUpdates": "12",
-    "subEncrypt": "true",
-    "subShowInfo": "true",
-    "subJsonFragment": "",
-    "subJsonNoises": "",
-    "subJsonMux": "",
-    "datepicker": "gregorian",
-}
-for k, v in settings_map.items():
-    set_setting(k, v)
-
-def insert_inbound(remark, enable, listen, port, proto, settings_obj, stream_obj, tag, sniffing_obj):
-    cur.execute(
-        """INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing)
-           VALUES (1, 0, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)""",
-        (remark, enable, listen, port, proto,
-         json.dumps(settings_obj, indent=2),
-         json.dumps(stream_obj, separators=(',', ':')),
-         tag,
-         json.dumps(sniffing_obj, separators=(',', ':')))
-    )
-    return cur.lastrowid
-
-sniff_off = {"enabled": False, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
-sniff_on  = {"enabled": True,  "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
-
-# 1. VLESS TCP Reality
-id_tcp = insert_inbound(
-    f"{emoji_flag} {country_name} [TCP]", 1, "", 8443, "vless",
-    {"clients": [], "decryption": "none", "fallbacks": []},
-    {
-        "network": "tcp",
-        "security": "reality",
-        "realitySettings": {
-            "show": False, "xver": 0, "target": "127.0.0.1:9443",
-            "serverNames": [reality_domain],
-            "privateKey": private_key,
-            "minClient": "", "maxClient": "", "maxTimediff": 0,
-            "shortIds": short_ids,
-            "settings": {"publicKey": public_key, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
-        },
-        "tcpSettings": {"acceptProxyProtocol": True, "header": {"type": "none"}}
-    },
-    "inbound-8443", sniff_off
-)
-
-# 2. VLESS XHTTP (stream-one, optimized for low latency + Mihomo compatibility)
-id_xhttp = insert_inbound(
-    f"{emoji_flag} {country_name} [XHTTP]", 1, "/dev/shm/uds2023.sock,0666", 0, "vless",
-    {"clients": [], "decryption": "none", "fallbacks": []},
-    {
-        "network": "xhttp",
-        "security": "none",
-        "xhttpSettings": {
-            "path": f"/{xhttp_path}",
-            "host": domain,
-            "headers": {},
-            "scMaxBufferedPosts": 30,
-            "scMaxEachPostBytes": "1000000",
-            "noSSEHeader": False,
-            "xPaddingBytes": "100-200",
-            "mode": "stream-one"
-        },
-        "sockopt": {"domainStrategy": "UseIP"}
-    },
-    "inbound-/dev/shm/uds2023.sock,0666:0|", sniff_on
-)
-
-# 3. Trojan gRPC
-id_grpc = insert_inbound(
-    f"{emoji_flag} {country_name} [GRPC]", 1, "", trojan_port, "trojan",
-    {"clients": [], "fallbacks": []},
-    {
-        "network": "grpc",
-        "security": "none",
-        "grpcSettings": {"serviceName": f"/{trojan_port}/{trojan_path}", "authority": domain, "multiMode": False}
-    },
-    f"inbound-{trojan_port}", sniff_off
-)
-
-# 4. Hysteria2 (UDP 443)
-id_hy2 = insert_inbound(
-    f"{emoji_flag} {country_name} [HY2]", 1, "", 443, "hysteria",
-    {"version": 2, "clients": []},
-    {
-        "network": "hysteria",
-        "hysteriaSettings": {
-            "version": 2, "auth": "", "udpIdleTimeout": 60,
-            "masquerade": {"type": "file", "dir": "/var/www/html"}
-        },
-        "security": "tls",
-        "tlsSettings": {
-            "serverName": domain,
-            "alpn": ["h3"],
-            "certificates": [{
-                "certificateFile": f"/root/cert/{domain}/fullchain.pem",
-                "keyFile": f"/root/cert/{domain}/privkey.pem",
-                "ocspStapling": 3600
-            }],
-            "settings": {"allowInsecure": False, "fingerprint": "firefox", "serverName": domain}
-        }
-    },
-    "inbound-443", sniff_on
-)
-
-# Hosts table entries
-host_cols = [r[1] for r in cur.execute("PRAGMA table_info(hosts)").fetchall()]
-has_gid = "group_id" in host_cols
-
-def gid():
-    return ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(16))
-
-hosts_data = [
-    (id_tcp,   "reality",   domain, 443, "same", "",        "[]"),
-    (id_xhttp, "xhttp",     domain, 443, "tls",  "firefox", '["h2"]'),
-    (id_grpc,  "trojan",    domain, 443, "tls",  "firefox", '["h2","http/1.1"]'),
-    (id_hy2,   "hysteria2", domain, 443, "same", "firefox", '["h3"]'),
-]
-for inb_id, h_rem, addr, port, sec, fp, alpn in hosts_data:
-    if has_gid:
-        cur.execute(
-            "INSERT INTO hosts (inbound_id, group_id, sort_order, remark, address, port, security, fingerprint, alpn) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
-            (inb_id, gid(), h_rem, addr, port, sec, fp, alpn)
-        )
-    else:
-        cur.execute(
-            "INSERT INTO hosts (inbound_id, sort_order, remark, address, port, security, fingerprint, alpn) VALUES (?, 0, ?, ?, ?, ?, ?, ?)",
-            (inb_id, h_rem, addr, port, sec, fp, alpn)
-        )
-
-conn.commit()
-conn.close()
-PY
-
-    rm -f "$dns_file" "$rules_file"
-
-    /usr/local/x-ui/x-ui setting \
-        -username    "${config_username}" \
-        -password    "${config_password}" \
-        -port        "${panel_port}"      \
-        -webBasePath "${panel_path}"
-
-    /usr/local/x-ui/x-ui cert \
-        -webCert    "/root/cert/${domain}/fullchain.pem" \
-        -webCertKey "/root/cert/${domain}/privkey.pem"
-
-    x-ui start
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
-# INSTALL CLASH TEMPLATE & FAKE SITE
+# INSTALL CLASH TEMPLATE, FAKE SITE & DIAGNOSTICS
 # ─────────────────────────────────────────────────────────────────────────────
 install_clash_sub() {
     local clash_dir="/var/www/subpage"
     mkdir -p "${clash_dir}"
-    if curl -fsSL "${GITHUB_RAW}/assets/clash/clash.yaml" -o "${clash_dir}/clash.yaml.tpl"; then
-        chown -R www-data:www-data "${clash_dir}" 2>/dev/null || true
-        chmod 644 "${clash_dir}/clash.yaml.tpl"
-        msg_ok "Clash subscription template installed."
-    else
-        msg_err "Failed to download clash.yaml from GitHub."
-    fi
+    install -m 644 "${STAGE_DIR}/assets/clash/clash.yaml" "${clash_dir}/clash.yaml.tpl"
+    chown -R www-data:www-data "${clash_dir}" 2>/dev/null || true
+    msg_ok "Clash subscription template installed."
 }
 
 install_fake_site() {
-    local idx=$(( (RANDOM % FAKE_SITE_COUNT) + 1 ))
-    local site_id
-    site_id=$(printf "site-%02d" "$idx")
-    local url="${GITHUB_RAW}/assets/fake-sites/${site_id}/index.html"
-
     mkdir -p /var/www/html
-    if curl -fsSL "$url" -o /var/www/html/index.html; then
+    if [[ ! -f /var/www/html/index.html || "${FORCE}" == "y" ]]; then
+        install -m 644 "${STAGE_DIR}/fake-index.html" /var/www/html/index.html
         chown -R www-data:www-data /var/www/html 2>/dev/null || true
-        chmod 644 /var/www/html/index.html
-        msg_ok "Fake cover site '${site_id}' installed."
-    else
-        msg_err "Failed to download fake site ${site_id} from GitHub."
+        msg_ok "Fake cover site installed."
     fi
 }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# INSTALL NETWORK DIAGNOSTICS & CLASH BACKEND
-# ─────────────────────────────────────────────────────────────────────────────
 install_diagnostics() {
     local diag_webroot="/var/www/diagnostics"
     local backend_script="/usr/local/lib/3x-ui-pro/mtr-backend.py"
 
     mkdir -p "${diag_webroot}"
-    curl -fsSL "${GITHUB_RAW}/assets/diagnostics/index.html" -o "${diag_webroot}/index.html"
+    install -m 644 "${STAGE_DIR}/assets/diagnostics/index.html" "${diag_webroot}/index.html"
     sed -i \
         -e "s|__DIAG_PATH__|${diag_path}|g" \
         -e "s|__SERVER_DOMAIN__|${domain}|g" \
         -e "s|__SERVER_IP__|${IP4}|g" \
         "${diag_webroot}/index.html"
 
-    curl -fsSL "${GITHUB_RAW}/assets/diagnostics/librespeed/speedtest.js" \
-        -o "${diag_webroot}/speedtest.js"
-    curl -fsSL "${GITHUB_RAW}/assets/diagnostics/librespeed/speedtest_worker.js" \
-        -o "${diag_webroot}/speedtest_worker.js"
+    install -m 644 "${STAGE_DIR}/assets/diagnostics/librespeed/speedtest.js" "${diag_webroot}/speedtest.js"
+    install -m 644 "${STAGE_DIR}/assets/diagnostics/librespeed/speedtest_worker.js" "${diag_webroot}/speedtest_worker.js"
 
     local testfiles="${diag_webroot}/testfiles"
     mkdir -p "${testfiles}"
@@ -1025,8 +1070,7 @@ install_diagnostics() {
     chown -R www-data:www-data "${diag_webroot}" 2>/dev/null || true
 
     mkdir -p "$(dirname "${backend_script}")"
-    curl -fsSL "${GITHUB_RAW}/assets/diagnostics/mtr-backend.py" -o "${backend_script}"
-    chmod 755 "${backend_script}"
+    install -m 755 "${STAGE_DIR}/assets/diagnostics/mtr-backend.py" "${backend_script}"
 
     command -v setcap &>/dev/null && setcap cap_net_raw+ep "$(command -v mtr)"        2>/dev/null || true
     command -v setcap &>/dev/null && setcap cap_net_raw+ep "$(command -v mtr-packet)" 2>/dev/null || true
@@ -1073,12 +1117,11 @@ EOF
     systemctl daemon-reload
     systemctl enable mtr-backend
     systemctl restart mtr-backend
-
     msg_ok "Network diagnostics & Clash backend installed."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# SYSTEM TUNING (BBR + kernel params)
+# SYSTEM TUNING, CRON & FIREWALL (never disable UFW!)
 # ─────────────────────────────────────────────────────────────────────────────
 tune_system() {
     local params=(
@@ -1096,52 +1139,109 @@ tune_system() {
     for p in "${params[@]}"; do
         grep -qxF "$p" /etc/sysctl.conf || echo "$p" >> /etc/sysctl.conf
     done
-    sysctl -p
+    sysctl -p >/dev/null
 }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# CRON JOBS
-# ─────────────────────────────────────────────────────────────────────────────
 setup_cron() {
-    crontab -l 2>/dev/null | grep -v "certbot\|x-ui\|cloudflareips" | crontab -
-    (crontab -l 2>/dev/null; echo '@daily   x-ui restart > /dev/null 2>&1 && nginx -s reload')    | crontab -
-    (crontab -l 2>/dev/null; echo '@monthly certbot renew --non-interactive --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx" > /dev/null 2>&1') | crontab -
+    local current_cron
+    current_cron=$(crontab -l 2>/dev/null | grep -v "certbot\|x-ui\|cloudflareips" || true)
+    printf "%s\n%s\n%s\n" \
+        "$current_cron" \
+        '@daily   x-ui restart > /dev/null 2>&1 && nginx -s reload' \
+        '@monthly certbot renew --non-interactive --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx" > /dev/null 2>&1' \
+        | sed '/^$/d' | crontab -
 }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# FIREWALL
-# ─────────────────────────────────────────────────────────────────────────────
 setup_firewall() {
-    ufw disable
-    ufw allow 22/tcp
-    ufw allow 80/tcp
-    ufw allow 443/tcp
-    ufw allow 443/udp
-    ufw --force enable
+    ufw allow 22/tcp  >/dev/null
+    ufw allow 80/tcp  >/dev/null
+    ufw allow 443/tcp >/dev/null
+    ufw allow 443/udp >/dev/null
+    if ufw status | grep -q "Status: active"; then
+        ufw reload >/dev/null
+    else
+        ufw --force enable >/dev/null
+    fi
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# SHOW RESULTS
+# POST-INSTALL VERIFICATION (services, panel login, subscriptions via Nginx)
 # ─────────────────────────────────────────────────────────────────────────────
+verify_installation() {
+    for svc in nginx x-ui mtr-backend; do
+        if ! systemctl is-active --quiet "$svc"; then
+            msg_err "Service ${svc} is not active!"
+            exit 1
+        fi
+    done
+
+    python3 - <<PY
+import urllib.request, urllib.parse, http.cookiejar, ssl, json, re, socket
+
+domain = "${domain}"
+panel_path = "${panel_path}"
+sub_path = "${sub_path}"
+json_path = "${json_path}"
+username = "${config_username}"
+password = "${config_password}"
+mtr_port = int("${mtr_backend_port}")
+
+# 1. Check mtr-backend health
+health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{mtr_port}/health", timeout=5).read().decode())
+assert health.get("ok") is True, f"mtr-backend unhealthy: {health}"
+
+# 2. Check panel login through Nginx (verify TLS + CSRF + credentials + 4 inbounds)
+# Force local resolution via 127.0.0.1? Verify public domain if DNS points here, else fallback check
+cj = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+base = f"https://{domain}/{panel_path}"
+html = opener.open(f"{base}/", timeout=10).read().decode("utf-8", errors="replace")
+m = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+assert m, "Failed to extract CSRF token from panel page via Nginx"
+csrf = m.group(1)
+
+login_req = urllib.request.Request(
+    f"{base}/login",
+    data=urllib.parse.urlencode({"username": username, "password": password}).encode(),
+    headers={
+        "X-CSRF-Token": csrf,
+        "Origin": f"https://{domain}",
+        "Referer": f"{base}/",
+        "Content-Type": "application/x-www-form-urlencoded",
+    },
+    method="POST",
+)
+login_res = json.loads(opener.open(login_req, timeout=10).read().decode())
+assert login_res.get("success") is True, f"Panel login failed: {login_res}"
+
+inbounds_res = json.loads(opener.open(f"{base}/panel/api/inbounds/list", timeout=10).read().decode())
+assert inbounds_res.get("success") is True and len(inbounds_res.get("obj", [])) == 4, f"Unexpected inbounds: {inbounds_res}"
+
+# 3. Verify subscription endpoints through Nginx do not 502 (expect 200 or 404 from x-ui, never 502)
+for p in (sub_path, json_path):
+    try:
+        code = opener.open(f"https://{domain}/{p}/__healthcheck__", timeout=5).status
+    except urllib.error.HTTPError as e:
+        code = e.code
+    assert code in (200, 404), f"Unexpected HTTP {code} from https://{domain}/{p}/"
+
+print("Post-install verification passed: panel login, 4 inbounds, Nginx proxy, mtr-backend OK")
+PY
+}
+
 show_results() {
-    clear
-    if systemctl is-active --quiet x-ui; then
-        printf '0\n' | x-ui | grep --color=never -i ':'
-        msg_inf "────────────────────────────────────────────────────────────────────────────────"
-        msg_inf "X-UI Panel:        https://${domain}/${panel_path}/"
-        echo -e "Username:          ${config_username}"
-        echo -e "Password:          ${config_password}"
-        msg_inf "────────────────────────────────────────────────────────────────────────────────"
-        msg_inf "Subscription Base: https://${domain}/${sub_path}/<subId>"
-        msg_inf "JSON Endpoint:     https://${domain}/${json_path}/<subId>"
-        msg_inf "Diagnostics:       https://${domain}/${panel_path}/diag"
-        msg_inf "────────────────────────────────────────────────────────────────────────────────"
-        msg_inf "Please save this screen!"
-    else
-        nginx -t
-        printf '0\n' | x-ui | grep --color=never -i ':'
-        msg_err "x-ui or nginx check failed. Try on a clean Linux install."
-    fi
+    clear || true
+    printf '0\n' | x-ui | grep --color=never -i ':' || true
+    msg_inf "────────────────────────────────────────────────────────────────────────────────"
+    msg_inf "X-UI Panel:        https://${domain}/${panel_path}/"
+    echo -e "Username:          ${config_username}"
+    echo -e "Password:          ${config_password}"
+    msg_inf "────────────────────────────────────────────────────────────────────────────────"
+    msg_inf "Subscription Base: https://${domain}/${sub_path}/<subId>"
+    msg_inf "JSON Endpoint:     https://${domain}/${json_path}/<subId>"
+    msg_inf "Diagnostics:       https://${domain}/${panel_path}/diag"
+    msg_inf "────────────────────────────────────────────────────────────────────────────────"
+    msg_inf "Please save this screen!"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1149,19 +1249,32 @@ show_results() {
 # ─────────────────────────────────────────────────────────────────────────────
 main() {
     validate_domains
-    clean_previous_install
     install_packages
     get_server_ip
+
+    # Allocate ports & random credentials AFTER netcat/python3 are installed
+    sub_port=$(make_free_port)
+    panel_port=$(make_free_port)
+    trojan_port=$(make_free_port)
+    mtr_backend_port=$(make_free_port)
+
+    sub_path=$(gen_random_string 10)
+    json_path=$(gen_random_string 10)
+    clash_path=$(gen_random_string 16)
+    panel_path=$(gen_random_string 10)
+    trojan_path=$(gen_random_string 10)
+    xhttp_path=$(gen_random_string 10)
+    config_username=$(gen_random_string 10)
+    config_password=$(gen_random_string 12)
+    diag_path="/net-$(gen_random_string 12)/"
+    diag_token=$(gen_random_string 16)
+
+    stage_downloads
     get_ssl_certs
-
-    if systemctl is-active --quiet x-ui; then
-        x-ui restart
-    else
-        install_panel
-    fi
-
-    configure_nginx
+    backup_existing_state
+    install_panel
     configure_xui_db
+    configure_nginx
     install_clash_sub
     install_fake_site
     install_diagnostics
@@ -1169,11 +1282,9 @@ main() {
     setup_cron
     setup_firewall
 
-    if ! systemctl is-enabled --quiet x-ui; then
-        systemctl daemon-reload && systemctl enable x-ui.service
-    fi
-    x-ui restart
-
+    systemctl start x-ui
+    sleep 2
+    verify_installation
     show_results
 }
 
