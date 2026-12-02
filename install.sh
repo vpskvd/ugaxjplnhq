@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.1.2}"
+GITHUB_REF="${GITHUB_REF:-v1.1.3}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -511,7 +511,7 @@ settings_map = {
     "subJsonRoutingRules": "",
     "subJsonDns": dns_str,
     "subJsonRules": rules_str,
-    "subTitle": "Whiteless",
+    "subTitle": "Provider",
     "webDomain": "",
     "webCertFile": f"/root/cert/{domain}/fullchain.pem",
     "webKeyFile": f"/root/cert/{domain}/privkey.pem",
@@ -520,6 +520,7 @@ settings_map = {
     "expireDiff": "0",
     "trafficDiff": "0",
     "remarkModel": "-ieo",
+    "remarkTemplate": "{{INBOUND}}",
     "tgBotEnable": "false",
     "tgBotToken": "",
     "tgBotProxy": "",
