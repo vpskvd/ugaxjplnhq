@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.1.3}"
+GITHUB_REF="${GITHUB_REF:-v1.2.0}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -41,6 +41,7 @@ declare -A ASSET_SHA256=(
 # ─── Default argument values ─────────────────────────────────────────────────
 domain=""
 reality_domain=""
+xhttp_domain=""
 UNINSTALL="n"
 INSTALL="y"
 FORCE="n"
@@ -58,8 +59,9 @@ trap cleanup_stage EXIT
 usage() {
     cat <<EOF
 Usage: $0 [options]
-  -subdomain <domain>         Primary domain (panel, subs, XHTTP, gRPC, Hysteria2)
+  -subdomain <domain>         Primary domain (panel, subs, Hysteria2)
   -reality_domain <domain>    Separate domain for VLESS TCP Reality camouflage
+  -xhttp_domain <domain>      Separate domain for VLESS XHTTP Reality camouflage
   -version <tag>              3x-ui release tag (default: ${PANEL_VERSION})
   -github_ref <ref>           Installer repository ref/tag (default: ${GITHUB_REF})
   -force y|n                  Overwrite existing x-ui/nginx configs (still backs up first)
@@ -80,6 +82,7 @@ while [ "$#" -gt 0 ]; do
         -install)        need_val "$#" "$1"; INSTALL="$2";        shift 2 ;;
         -subdomain)      need_val "$#" "$1"; domain="$2";         shift 2 ;;
         -reality_domain) need_val "$#" "$1"; reality_domain="$2"; shift 2 ;;
+        -xhttp_domain)   need_val "$#" "$1"; xhttp_domain="$2";   shift 2 ;;
         -version)        need_val "$#" "$1"; PANEL_VERSION="$2"; custom_version_set="y"; shift 2 ;;
         -github_ref)     need_val "$#" "$1"; GITHUB_REF="$2"; GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"; shift 2 ;;
         -force)          need_val "$#" "$1"; FORCE="$2";          shift 2 ;;
@@ -113,7 +116,7 @@ uninstall_xui() {
             [[ -n "$f" ]] && rm -f "$f"
         done < "$MANIFEST_FILE"
         rm -f "$MANIFEST_FILE"
-        rmdir "$(dirname "$MANIFEST_FILE")" 2>/dev/null || true
+        rmdir "$(dirname "$MANIFEST_FILE")" /var/www/site-tcp /var/www/site-xhttp 2>/dev/null || true
     else
         rm -f /etc/nginx/sites-enabled/00-maps.conf /etc/nginx/sites-available/00-maps.conf
         rm -f /etc/nginx/sites-enabled/80.conf /etc/nginx/sites-available/80.conf
@@ -198,15 +201,15 @@ verify_sha256() {
     fi
 }
 
-allocate_four_ports() {
+allocate_three_ports() {
     python3 - <<'PY'
 import random, socket
 chosen = []
 for _ in range(1000):
-    if len(chosen) == 4:
+    if len(chosen) == 3:
         break
     p = random.randint(10000, 59151)
-    if p in (22, 80, 443, 8443) or p in chosen:
+    if p in (22, 80, 443, 8443, 8444, 9443, 9444) or p in chosen:
         continue
     ok = True
     for fam, kind in ((socket.AF_INET, socket.SOCK_STREAM), (socket.AF_INET, socket.SOCK_DGRAM)):
@@ -219,8 +222,8 @@ for _ in range(1000):
             s.close()
     if ok:
         chosen.append(p)
-if len(chosen) != 4:
-    raise SystemExit("Failed to allocate 4 distinct free ports")
+if len(chosen) != 3:
+    raise SystemExit("Failed to allocate 3 distinct free ports")
 print(*chosen)
 PY
 }
@@ -234,21 +237,28 @@ is_valid_domain() {
 
 validate_domains() {
     while [[ -z "$domain" ]]; do
-        echo -en "Enter available subdomain (sub.domain.tld): "
+        echo -en "Enter subdomain for panel/subs/Hysteria2 (sub.domain.tld): "
         read -r domain
     done
     domain=$(echo "$domain" | tr -d '[:space:]')
     is_valid_domain "$domain" || { msg_err "Invalid domain format: ${domain}"; exit 1; }
 
     while [[ -z "$reality_domain" ]]; do
-        echo -en "Enter available subdomain for REALITY (sub.domain.tld): "
+        echo -en "Enter subdomain for TCP Reality camouflage (sub.domain.tld): "
         read -r reality_domain
     done
     reality_domain=$(echo "$reality_domain" | tr -d '[:space:]')
-    is_valid_domain "$reality_domain" || { msg_err "Invalid REALITY domain format: ${reality_domain}"; exit 1; }
+    is_valid_domain "$reality_domain" || { msg_err "Invalid TCP Reality domain format: ${reality_domain}"; exit 1; }
 
-    if [[ "$domain" == "$reality_domain" ]]; then
-        msg_err "Panel domain and REALITY domain must be different! Got: ${domain}"
+    while [[ -z "$xhttp_domain" ]]; do
+        echo -en "Enter subdomain for XHTTP Reality camouflage (sub.domain.tld): "
+        read -r xhttp_domain
+    done
+    xhttp_domain=$(echo "$xhttp_domain" | tr -d '[:space:]')
+    is_valid_domain "$xhttp_domain" || { msg_err "Invalid XHTTP Reality domain format: ${xhttp_domain}"; exit 1; }
+
+    if [[ "$domain" == "$reality_domain" || "$domain" == "$xhttp_domain" || "$reality_domain" == "$xhttp_domain" ]]; then
+        msg_err "All three domains must be distinct! Got: ${domain}, ${reality_domain}, ${xhttp_domain}"
         exit 1
     fi
 }
@@ -308,16 +318,17 @@ stage_downloads() {
     mkdir -p "${STAGE_DIR}/assets/clash" "${STAGE_DIR}/assets/diagnostics/librespeed" "${STAGE_DIR}/assets/json"
     for rel in "${!ASSET_SHA256[@]}"; do
         curl -fsSL "${GITHUB_RAW}/${rel}" -o "${STAGE_DIR}/${rel}"
-        if [[ "$GITHUB_REF" =~ ^v1\.1\.[0-9]+$ ]]; then
+        if [[ "$GITHUB_REF" =~ ^v1\.[12]\.[0-9]+$ ]]; then
             verify_sha256 "${STAGE_DIR}/${rel}" "${ASSET_SHA256[$rel]}"
         fi
     done
 
-    local idx site_id
-    idx=$(( (RANDOM % FAKE_SITE_COUNT) + 1 ))
-    site_id=$(printf "site-%02d" "$idx")
-    curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${site_id}/index.html" -o "${STAGE_DIR}/fake-index.html"
-    msg_ok "All downloads verified."
+    local s_panel s_tcp s_xhttp
+    read -r s_panel s_tcp s_xhttp < <(python3 -c "import random; print(*[f'site-{i:02d}' for i in random.sample(range(1, ${FAKE_SITE_COUNT} + 1), 3)])")
+    curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${s_panel}/index.html" -o "${STAGE_DIR}/site-panel.html"
+    curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${s_tcp}/index.html"   -o "${STAGE_DIR}/site-tcp.html"
+    curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${s_xhttp}/index.html" -o "${STAGE_DIR}/site-xhttp.html"
+    msg_ok "All downloads verified (cover sites: ${s_panel}, ${s_tcp}, ${s_xhttp})."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -325,7 +336,7 @@ stage_downloads() {
 # ─────────────────────────────────────────────────────────────────────────────
 get_ssl_certs() {
     local d need_issue="n"
-    for d in "$domain" "$reality_domain"; do
+    for d in "$domain" "$reality_domain" "$xhttp_domain"; do
         if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" || ! -f "/etc/letsencrypt/live/${d}/privkey.pem" ]]; then
             need_issue="y"
         elif ! openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/${d}/fullchain.pem" >/dev/null 2>&1; then
@@ -338,7 +349,7 @@ get_ssl_certs() {
         systemctl is-active --quiet nginx && nginx_was_active="y"
         [[ "$nginx_was_active" == "y" ]] && systemctl stop nginx
 
-        for d in "$domain" "$reality_domain"; do
+        for d in "$domain" "$reality_domain" "$xhttp_domain"; do
             if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" ]] \
                || ! openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/${d}/fullchain.pem" >/dev/null 2>&1; then
                 if ! certbot certonly --standalone --non-interactive --agree-tos \
@@ -423,13 +434,17 @@ install_panel() {
 configure_xui_db() {
     [[ -f "$XUIDB" ]] || { msg_err "x-ui.db not found after migration."; exit 1; }
 
-    local output private_key public_key xray_bin
+    local out1 out2 private_key_tcp public_key_tcp private_key_xhttp public_key_xhttp xray_bin
     xray_bin="/usr/local/x-ui/bin/xray-linux-$(_arch)"
     [[ -f "$xray_bin" ]] || xray_bin="/usr/local/x-ui/bin/xray-linux-arm"
-    output=$("$xray_bin" x25519)
-    private_key=$(echo "$output" | grep "^PrivateKey:" | awk '{print $2}')
-    public_key=$(echo "$output"  | grep "^Password"   | awk '{print $3}')
-    [[ -n "$private_key" && -n "$public_key" ]] || { msg_err "Failed to generate x25519 keys"; exit 1; }
+    out1=$("$xray_bin" x25519)
+    private_key_tcp=$(echo "$out1" | grep "^PrivateKey:" | awk '{print $2}')
+    public_key_tcp=$(echo "$out1"  | grep "^Password"   | awk '{print $3}')
+    out2=$("$xray_bin" x25519)
+    private_key_xhttp=$(echo "$out2" | grep "^PrivateKey:" | awk '{print $2}')
+    public_key_xhttp=$(echo "$out2"  | grep "^Password"   | awk '{print $3}')
+    [[ -n "$private_key_tcp" && -n "$public_key_tcp" && -n "$private_key_xhttp" && -n "$public_key_xhttp" ]] \
+        || { msg_err "Failed to generate x25519 keys"; exit 1; }
 
     local geo_json emoji_flag country_name
     geo_json=$(LC_ALL=en_US.UTF-8 curl -s --max-time 10 https://ipwho.is/ 2>/dev/null || true)
@@ -438,26 +453,31 @@ configure_xui_db() {
     [[ -z "$emoji_flag" || "$emoji_flag" == "null" ]] && emoji_flag="🌐"
     [[ -z "$country_name" || "$country_name" == "null" ]] && country_name="Server"
 
-    local shor shor_json
-    shor=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
-           $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
-    shor_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor[@]}")
+    local shor_tcp shor_xhttp shor_tcp_json shor_xhttp_json
+    shor_tcp=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
+              $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
+    shor_xhttp=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
+                $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
+    shor_tcp_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor_tcp[@]}")
+    shor_xhttp_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor_xhttp[@]}")
 
     XUI_DB_PATH="$XUIDB" \
     XUI_DOMAIN="$domain" \
     XUI_REALITY_DOMAIN="$reality_domain" \
+    XUI_XHTTP_DOMAIN="$xhttp_domain" \
     XUI_SUB_PORT="$sub_port" \
     XUI_SUB_PATH="$sub_path" \
     XUI_JSON_PATH="$json_path" \
     XUI_CLASH_PATH="$clash_path" \
-    XUI_TROJAN_PORT="$trojan_port" \
-    XUI_TROJAN_PATH="$trojan_path" \
     XUI_XHTTP_PATH="$xhttp_path" \
-    XUI_PRIVATE_KEY="$private_key" \
-    XUI_PUBLIC_KEY="$public_key" \
+    XUI_PRIV_TCP="$private_key_tcp" \
+    XUI_PUB_TCP="$public_key_tcp" \
+    XUI_PRIV_XHTTP="$private_key_xhttp" \
+    XUI_PUB_XHTTP="$public_key_xhttp" \
     XUI_EMOJI_FLAG="$emoji_flag" \
     XUI_COUNTRY_NAME="$country_name" \
-    XUI_SHORT_IDS="$shor_json" \
+    XUI_SHORT_IDS_TCP="$shor_tcp_json" \
+    XUI_SHORT_IDS_XHTTP="$shor_xhttp_json" \
     XUI_STAGE_DIR="$STAGE_DIR" \
     python3 - <<'PY'
 import os, sqlite3, json, secrets, string
@@ -465,18 +485,20 @@ import os, sqlite3, json, secrets, string
 db_path = os.environ["XUI_DB_PATH"]
 domain = os.environ["XUI_DOMAIN"]
 reality_domain = os.environ["XUI_REALITY_DOMAIN"]
+xhttp_domain = os.environ["XUI_XHTTP_DOMAIN"]
 sub_port = os.environ["XUI_SUB_PORT"]
 sub_path = os.environ["XUI_SUB_PATH"]
 json_path = os.environ["XUI_JSON_PATH"]
 clash_path = os.environ["XUI_CLASH_PATH"]
-trojan_port = int(os.environ["XUI_TROJAN_PORT"])
-trojan_path = os.environ["XUI_TROJAN_PATH"]
 xhttp_path = os.environ["XUI_XHTTP_PATH"]
-private_key = os.environ["XUI_PRIVATE_KEY"]
-public_key = os.environ["XUI_PUBLIC_KEY"]
+priv_tcp = os.environ["XUI_PRIV_TCP"]
+pub_tcp = os.environ["XUI_PUB_TCP"]
+priv_xhttp = os.environ["XUI_PRIV_XHTTP"]
+pub_xhttp = os.environ["XUI_PUB_XHTTP"]
 emoji_flag = os.environ["XUI_EMOJI_FLAG"]
 country_name = os.environ["XUI_COUNTRY_NAME"]
-short_ids = json.loads(os.environ["XUI_SHORT_IDS"])
+short_ids_tcp = json.loads(os.environ["XUI_SHORT_IDS_TCP"])
+short_ids_xhttp = json.loads(os.environ["XUI_SHORT_IDS_XHTTP"])
 stage_dir = os.environ["XUI_STAGE_DIR"]
 
 dns_str = json.dumps(json.load(open(f"{stage_dir}/assets/json/dns.json")), ensure_ascii=False)
@@ -562,8 +584,9 @@ def insert_inbound(remark, enable, listen, port, proto, settings_obj, stream_obj
 sniff_off = {"enabled": False, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
 sniff_on  = {"enabled": True,  "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
 
+# 1. VLESS TCP Reality
 id_tcp = insert_inbound(
-    f"{emoji_flag} {country_name} [TCP]", 1, "", 8443, "vless",
+    f"{emoji_flag} {country_name}-1", 1, "", 8443, "vless",
     {"clients": [], "decryption": "none", "fallbacks": []},
     {
         "network": "tcp",
@@ -571,50 +594,49 @@ id_tcp = insert_inbound(
         "realitySettings": {
             "show": False, "xver": 0, "target": "127.0.0.1:9443",
             "serverNames": [reality_domain],
-            "privateKey": private_key,
+            "privateKey": priv_tcp,
             "minClient": "", "maxClient": "", "maxTimediff": 0,
-            "shortIds": short_ids,
-            "settings": {"publicKey": public_key, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
+            "shortIds": short_ids_tcp,
+            "settings": {"publicKey": pub_tcp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
         },
         "tcpSettings": {"acceptProxyProtocol": True, "header": {"type": "none"}}
     },
     "inbound-8443", sniff_off
 )
 
+# 2. VLESS XHTTP Reality
 id_xhttp = insert_inbound(
-    f"{emoji_flag} {country_name} [XHTTP]", 1, "/dev/shm/uds2023.sock,0666", 0, "vless",
+    f"{emoji_flag} {country_name}-2", 1, "", 8444, "vless",
     {"clients": [], "decryption": "none", "fallbacks": []},
     {
         "network": "xhttp",
-        "security": "none",
+        "security": "reality",
+        "realitySettings": {
+            "show": False, "xver": 0, "target": "127.0.0.1:9444",
+            "serverNames": [xhttp_domain],
+            "privateKey": priv_xhttp,
+            "minClient": "", "maxClient": "", "maxTimediff": 0,
+            "shortIds": short_ids_xhttp,
+            "settings": {"publicKey": pub_xhttp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
+        },
         "xhttpSettings": {
             "path": f"/{xhttp_path}",
-            "host": domain,
+            "host": xhttp_domain,
             "headers": {},
             "scMaxBufferedPosts": 30,
             "scMaxEachPostBytes": "1000000",
             "noSSEHeader": False,
             "xPaddingBytes": "100-200",
-            "mode": "stream-one"
+            "mode": "auto"
         },
-        "sockopt": {"domainStrategy": "UseIP"}
+        "sockopt": {"acceptProxyProtocol": True, "domainStrategy": "UseIP"}
     },
-    "inbound-/dev/shm/uds2023.sock,0666:0|", sniff_on
+    "inbound-8444", sniff_on
 )
 
-id_grpc = insert_inbound(
-    f"{emoji_flag} {country_name} [GRPC]", 1, "", trojan_port, "trojan",
-    {"clients": [], "fallbacks": []},
-    {
-        "network": "grpc",
-        "security": "none",
-        "grpcSettings": {"serviceName": f"/{trojan_port}/{trojan_path}", "authority": domain, "multiMode": False}
-    },
-    f"inbound-{trojan_port}", sniff_off
-)
-
+# 3. Hysteria2 (UDP 443)
 id_hy2 = insert_inbound(
-    f"{emoji_flag} {country_name} [HY2]", 1, "", 443, "hysteria",
+    f"{emoji_flag} {country_name}-3", 1, "", 443, "hysteria",
     {"version": 2, "clients": []},
     {
         "network": "hysteria",
@@ -644,10 +666,9 @@ def gid():
     return ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(16))
 
 hosts_data = [
-    (id_tcp,   "reality",   domain, 443, "same", "",        "[]"),
-    (id_xhttp, "xhttp",     domain, 443, "tls",  "firefox", '["h2"]'),
-    (id_grpc,  "trojan",    domain, 443, "tls",  "firefox", '["h2","http/1.1"]'),
-    (id_hy2,   "hysteria2", domain, 443, "same", "firefox", '["h3"]'),
+    (id_tcp,   "tcp-reality",   reality_domain, 443, "same", "",        "[]"),
+    (id_xhttp, "xhttp-reality", xhttp_domain,   443, "same", "",        "[]"),
+    (id_hy2,   "hysteria2",     domain,         443, "same", "firefox", '["h3"]'),
 ]
 for inb_id, h_rem, addr, port, sec, fp, alpn in hosts_data:
     if has_gid:
@@ -683,9 +704,11 @@ configure_nginx() {
         "/etc/nginx/sites-available/00-maps.conf"
         "/etc/nginx/sites-available/${domain}"
         "/etc/nginx/sites-available/${reality_domain}"
+        "/etc/nginx/sites-available/${xhttp_domain}"
         "/etc/nginx/sites-enabled/00-maps.conf"
         "/etc/nginx/sites-enabled/${domain}"
         "/etc/nginx/sites-enabled/${reality_domain}"
+        "/etc/nginx/sites-enabled/${xhttp_domain}"
         "/etc/nginx/sites-enabled/80.conf"
     )
     local mf idx=0
@@ -707,13 +730,15 @@ configure_nginx() {
     cat > /etc/nginx/stream-enabled/stream.conf <<EOF
 map \$ssl_preread_server_name \$sni_name {
     hostnames;
-    ${reality_domain}    xray;
+    ${reality_domain}    xray_tcp;
+    ${xhttp_domain}      xray_xhttp;
     ${domain}            www;
-    default              xray;
+    default              xray_tcp;
 }
 
-upstream xray { server 127.0.0.1:8443; }
-upstream www  { server 127.0.0.1:7443; }
+upstream xray_tcp   { server 127.0.0.1:8443; }
+upstream xray_xhttp { server 127.0.0.1:8444; }
+upstream www        { server 127.0.0.1:7443; }
 
 server {
     proxy_protocol on;
@@ -739,7 +764,7 @@ EOF
     cat > /etc/nginx/sites-available/80.conf <<EOF
 server {
     listen 80;
-    server_name ${domain} ${reality_domain};
+    server_name ${domain} ${reality_domain} ${xhttp_domain};
     return 301 https://\$host\$request_uri;
 }
 EOF
@@ -800,51 +825,6 @@ EOF
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_pass https://127.0.0.1:${sub_port};
-    }
-
-    location /${xhttp_path} {
-        tcp_nodelay           on;
-        grpc_pass grpc://unix:/dev/shm/uds2023.sock;
-        grpc_buffer_size      4k;
-        grpc_socket_keepalive on;
-        grpc_read_timeout     1h;
-        grpc_send_timeout     1h;
-        grpc_set_header Connection        "";
-        grpc_set_header X-Forwarded-For   \$proxy_add_x_forwarded_for;
-        grpc_set_header X-Forwarded-Proto \$scheme;
-        grpc_set_header X-Forwarded-Port  \$server_port;
-        grpc_set_header Host              \$host;
-        grpc_set_header X-Forwarded-Host  \$host;
-    }
-
-    location ~ ^/(?<fwdport>\d+)/(?<fwdpath>.*)\$ {
-        if (\$hack = 1) { return 404; }
-        client_max_body_size 0;
-        client_body_timeout 1d;
-        grpc_read_timeout 1d;
-        grpc_socket_keepalive on;
-        proxy_read_timeout 1d;
-        proxy_http_version 1.1;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_socket_keepalive on;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        if (\$content_type ~* "GRPC") {
-            grpc_pass grpc://127.0.0.1:\$fwdport\$is_args\$args;
-            break;
-        }
-        if (\$http_upgrade ~* "(WEBSOCKET|WS)") {
-            proxy_pass http://127.0.0.1:\$fwdport\$is_args\$args;
-            break;
-        }
-        if (\$request_method ~* ^(PUT|POST|GET)\$) {
-            proxy_pass http://127.0.0.1:\$fwdport\$is_args\$args;
-            break;
-        }
     }
 
     location / { try_files \$uri \$uri/ =404; }
@@ -1030,8 +1010,8 @@ server {
     listen 9443 ssl${http2_listen};
     listen [::]:9443 ssl${http2_listen};
     ${http2_on}
-    index index.html index.htm index.php;
-    root /var/www/html/;
+    index index.html index.htm;
+    root /var/www/site-tcp/;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers HIGH:!aNULL:!eNULL:!MD5:!DES:!RC4:!ADH:!SSLv3:!EXP:!PSK:!DSS;
     ssl_certificate     /etc/letsencrypt/live/${reality_domain}/fullchain.pem;
@@ -1040,26 +1020,32 @@ server {
     if (\$scheme ~* https)                                  { set \$safe 1; }
     if (\$ssl_server_name !~* ^(.+\.)?${reality_domain}\$) { set \$safe "\${safe}0"; }
     if (\$safe = 10)                                        { return 444; }
-    if (\$request_uri ~ "(\"|'|\`|~|,|:|;|%|\\$|&&|\?\?|0x00|0X00|\||\\|\{|\}|\[|\]|<|>|\.\.\.|\.\.\/|\/\/\/)") { set \$hack 1; }
     error_page 400 401 402 403 500 501 502 503 504 =404 /404;
-    proxy_intercept_errors on;
 
-    location /${panel_path}/ {
-        proxy_redirect off;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_pass https://127.0.0.1:${panel_port};
-    }
-    location /${panel_path} {
-        proxy_redirect off;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_pass https://127.0.0.1:${panel_port};
-    }
+    location / { try_files \$uri \$uri/ =404; }
+}
+EOF
 
-    include /etc/nginx/snippets/includes.conf;
+    cat > "/etc/nginx/sites-available/${xhttp_domain}" <<EOF
+server {
+    server_tokens off;
+    server_name ${xhttp_domain};
+    listen 9444 ssl${http2_listen};
+    listen [::]:9444 ssl${http2_listen};
+    ${http2_on}
+    index index.html index.htm;
+    root /var/www/site-xhttp/;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!eNULL:!MD5:!DES:!RC4:!ADH:!SSLv3:!EXP:!PSK:!DSS;
+    ssl_certificate     /etc/letsencrypt/live/${xhttp_domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${xhttp_domain}/privkey.pem;
+    if (\$host !~* ^(.+\.)?${xhttp_domain}\$)            { return 444; }
+    if (\$scheme ~* https)                                { set \$safe 1; }
+    if (\$ssl_server_name !~* ^(.+\.)?${xhttp_domain}\$) { set \$safe "\${safe}0"; }
+    if (\$safe = 10)                                      { return 444; }
+    error_page 400 401 402 403 500 501 502 503 504 =404 /404;
+
+    location / { try_files \$uri \$uri/ =404; }
 }
 EOF
 
@@ -1067,6 +1053,7 @@ EOF
     ln -sf "/etc/nginx/sites-available/00-maps.conf"      /etc/nginx/sites-enabled/
     ln -sf "/etc/nginx/sites-available/${domain}"         /etc/nginx/sites-enabled/
     ln -sf "/etc/nginx/sites-available/${reality_domain}" /etc/nginx/sites-enabled/
+    ln -sf "/etc/nginx/sites-available/${xhttp_domain}"   /etc/nginx/sites-enabled/
     ln -sf "/etc/nginx/sites-available/80.conf"           /etc/nginx/sites-enabled/
 
     if ! nginx -t; then
@@ -1091,17 +1078,21 @@ EOF
         "/etc/nginx/sites-available/00-maps.conf" \
         "/etc/nginx/sites-available/${domain}" \
         "/etc/nginx/sites-available/${reality_domain}" \
+        "/etc/nginx/sites-available/${xhttp_domain}" \
         "/etc/nginx/sites-enabled/00-maps.conf" \
         "/etc/nginx/sites-enabled/${domain}" \
         "/etc/nginx/sites-enabled/${reality_domain}" \
-        "/etc/nginx/sites-enabled/80.conf" > "$MANIFEST_FILE"
+        "/etc/nginx/sites-enabled/${xhttp_domain}" \
+        "/etc/nginx/sites-enabled/80.conf" \
+        "/var/www/site-tcp/index.html" \
+        "/var/www/site-xhttp/index.html" > "$MANIFEST_FILE"
 
     systemctl restart nginx
     msg_ok "Nginx configured and started."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# INSTALL CLASH TEMPLATE, FAKE SITE & DIAGNOSTICS
+# INSTALL CLASH TEMPLATE, FAKE SITES & DIAGNOSTICS
 # ─────────────────────────────────────────────────────────────────────────────
 install_clash_sub() {
     local clash_dir="/var/www/subpage"
@@ -1112,12 +1103,15 @@ install_clash_sub() {
 }
 
 install_fake_site() {
-    mkdir -p /var/www/html
+    mkdir -p /var/www/html /var/www/site-tcp /var/www/site-xhttp
     if [[ ! -f /var/www/html/index.html || "${FORCE}" == "y" ]]; then
-        install -m 644 "${STAGE_DIR}/fake-index.html" /var/www/html/index.html
+        install -m 644 "${STAGE_DIR}/site-panel.html" /var/www/html/index.html
         chown -R www-data:www-data /var/www/html 2>/dev/null || true
-        msg_ok "Fake cover site installed."
     fi
+    install -m 644 "${STAGE_DIR}/site-tcp.html"   /var/www/site-tcp/index.html
+    install -m 644 "${STAGE_DIR}/site-xhttp.html" /var/www/site-xhttp/index.html
+    chown -R www-data:www-data /var/www/site-tcp /var/www/site-xhttp 2>/dev/null || true
+    msg_ok "3 distinct cover sites installed."
 }
 
 install_diagnostics() {
@@ -1296,7 +1290,7 @@ login_res = json.loads(opener.open(login_req, timeout=10).read().decode())
 assert login_res.get("success") is True, f"Panel login failed: {login_res}"
 
 inbounds_res = json.loads(opener.open(f"{base}/panel/api/inbounds/list", timeout=10).read().decode())
-assert inbounds_res.get("success") is True and len(inbounds_res.get("obj", [])) == 4, f"Unexpected inbounds: {inbounds_res}"
+assert inbounds_res.get("success") is True and len(inbounds_res.get("obj", [])) == 3, f"Unexpected inbounds: {inbounds_res}"
 
 # 3. Verify subscription endpoints through Nginx do not 502 (expect 200 or 404 from x-ui, never 502)
 for p in (sub_path, json_path):
@@ -1306,7 +1300,7 @@ for p in (sub_path, json_path):
         code = e.code
     assert code in (200, 404), f"Unexpected HTTP {code} from https://{domain}/{p}/"
 
-print("Post-install verification passed: panel login, 4 inbounds, Nginx proxy, mtr-backend OK")
+print("Post-install verification passed: panel login, 3 inbounds, Nginx proxy, mtr-backend OK")
 PY
 }
 
@@ -1333,14 +1327,13 @@ main() {
     install_packages
     get_server_ip
 
-    # Allocate 4 unique ports & random credentials AFTER netcat/python3 are installed
-    read -r sub_port panel_port trojan_port mtr_backend_port < <(allocate_four_ports)
+    # Allocate 3 unique ports & random credentials AFTER netcat/python3 are installed
+    read -r sub_port panel_port mtr_backend_port < <(allocate_three_ports)
 
     sub_path=$(gen_random_string 10)
     json_path=$(gen_random_string 10)
     clash_path=$(gen_random_string 16)
     panel_path=$(gen_random_string 10)
-    trojan_path=$(gen_random_string 10)
     xhttp_path=$(gen_random_string 10)
     config_username=$(gen_random_string 10)
     config_password=$(gen_random_string 12)
