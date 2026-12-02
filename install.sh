@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.2.0}"
+GITHUB_REF="${GITHUB_REF:-v1.2.1}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -43,6 +43,7 @@ domain=""
 reality_domain=""
 xhttp_domain=""
 UNINSTALL="n"
+UPDATE="n"
 INSTALL="y"
 FORCE="n"
 custom_version_set="n"
@@ -62,9 +63,10 @@ Usage: $0 [options]
   -subdomain <domain>         Primary domain (panel, subs, Hysteria2)
   -reality_domain <domain>    Separate domain for VLESS TCP Reality camouflage
   -xhttp_domain <domain>      Separate domain for VLESS XHTTP Reality camouflage
+  -update y                   Upgrade existing server preserving DB, clients, TCP Reality & panel password
   -version <tag>              3x-ui release tag (default: ${PANEL_VERSION})
   -github_ref <ref>           Installer repository ref/tag (default: ${GITHUB_REF})
-  -force y|n                  Overwrite existing x-ui/nginx configs (still backs up first)
+  -force y|n                  Overwrite existing x-ui/nginx configs on fresh install (backs up first)
   -uninstall y                Uninstall 3x-ui and installer-managed configs only
   -h, --help                  Show this help
 EOF
@@ -83,6 +85,7 @@ while [ "$#" -gt 0 ]; do
         -subdomain)      need_val "$#" "$1"; domain="$2";         shift 2 ;;
         -reality_domain) need_val "$#" "$1"; reality_domain="$2"; shift 2 ;;
         -xhttp_domain)   need_val "$#" "$1"; xhttp_domain="$2";   shift 2 ;;
+        -update)         need_val "$#" "$1"; UPDATE="$2";         shift 2 ;;
         -version)        need_val "$#" "$1"; PANEL_VERSION="$2"; custom_version_set="y"; shift 2 ;;
         -github_ref)     need_val "$#" "$1"; GITHUB_REF="$2"; GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"; shift 2 ;;
         -force)          need_val "$#" "$1"; FORCE="$2";          shift 2 ;;
@@ -374,8 +377,8 @@ get_ssl_certs() {
 # ─────────────────────────────────────────────────────────────────────────────
 backup_existing_state() {
     if [[ -f "$XUIDB" || -f "/etc/nginx/sites-available/${domain}" ]]; then
-        if [[ "${FORCE}" != "y" && -f "$XUIDB" ]]; then
-            msg_err "Existing ${XUIDB} found. Re-run with '-force y' to back up and replace."
+        if [[ "${UPDATE}" != "y" && "${FORCE}" != "y" && -f "$XUIDB" ]]; then
+            msg_err "Existing ${XUIDB} found. Re-run with '-update y' to upgrade preserving DB/clients, or '-force y' to replace."
             exit 1
         fi
         local ts bdir
@@ -387,6 +390,402 @@ backup_existing_state() {
         [[ -d /var/www/subpage ]] && cp -a /var/www/subpage "${bdir}/var-www-subpage"
         msg_ok "Backed up existing state to ${bdir}"
     fi
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UPDATE MODE HELPERS (preserve DB, clients, panel credentials, TCP Reality)
+# ─────────────────────────────────────────────────────────────────────────────
+load_existing_state_for_update() {
+    [[ -f "$XUIDB" ]] || { msg_err "Cannot update: ${XUIDB} not found. Run regular install instead."; exit 1; }
+
+    local state_out
+    state_out=$(XUI_DB_PATH="$XUIDB" XUI_DOM_IN="$domain" XUI_REAL_IN="$reality_domain" XUI_XHTTP_IN="$xhttp_domain" python3 - <<'PY'
+import os, sqlite3, json, re, secrets, string
+
+conn = sqlite3.connect(os.environ["XUI_DB_PATH"])
+cur = conn.cursor()
+settings = dict(cur.execute("SELECT key, value FROM settings").fetchall())
+
+domain = os.environ["XUI_DOM_IN"].strip()
+if not domain:
+    for k in ("subURI", "subJsonURI"):
+        m = re.match(r'^https?://([^/:]+)', settings.get(k, ''))
+        if m:
+            domain = m.group(1)
+            break
+if not domain:
+    m = re.match(r'^/root/cert/([^/]+)/', settings.get("webCertFile", ""))
+    if m:
+        domain = m.group(1)
+
+reality_domain = os.environ["XUI_REAL_IN"].strip()
+xhttp_domain = os.environ["XUI_XHTTP_IN"].strip()
+
+for port, proto, stream_s in cur.execute("SELECT port, protocol, stream_settings FROM inbounds").fetchall():
+    try:
+        st = json.loads(stream_s or "{}")
+    except Exception:
+        continue
+    if st.get("security") == "reality":
+        snis = st.get("realitySettings", {}).get("serverNames") or []
+        if st.get("network") == "tcp" and not reality_domain and snis:
+            reality_domain = snis[0]
+        elif st.get("network") == "xhttp" and not xhttp_domain and snis:
+            xhttp_domain = snis[0]
+
+panel_port = settings.get("webPort", "").strip()
+panel_path = settings.get("webBasePath", "").strip("/")
+sub_port = settings.get("subPort", "").strip()
+sub_path = settings.get("subPath", "").strip("/")
+json_path = settings.get("subJsonPath", "").strip("/")
+clash_path = settings.get("subClashPath", "").strip("/")
+if not clash_path:
+    clash_path = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
+
+def rand10():
+    return ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
+
+xhttp_path = ""
+for _, stream_s in cur.execute("SELECT id, stream_settings FROM inbounds").fetchall():
+    try:
+        st = json.loads(stream_s or "{}")
+    except Exception:
+        continue
+    if st.get("network") == "xhttp" and st.get("security") == "reality":
+        xhttp_path = st.get("xhttpSettings", {}).get("path", "").strip("/")
+        break
+if not xhttp_path:
+    xhttp_path = rand10()
+
+mtr_port = ""
+svc_path = "/etc/systemd/system/mtr-backend.service"
+if os.path.isfile(svc_path):
+    m = re.search(r'--port\s+(\d+)', open(svc_path).read())
+    if m:
+        mtr_port = m.group(1)
+
+diag_path = ""
+diag_token = ""
+if domain and os.path.isfile(f"/etc/nginx/sites-available/{domain}"):
+    vtxt = open(f"/etc/nginx/sites-available/{domain}").read()
+    m1 = re.search(r'location\s+\^~\s+(/net-[^/\s]+/)', vtxt)
+    m2 = re.search(r'"([A-Za-z0-9]{12,})"\s+1;', vtxt)
+    if m1: diag_path = m1.group(1)
+    if m2: diag_token = m2.group(1)
+
+for val in (domain, reality_domain, xhttp_domain, panel_port, panel_path, sub_port, sub_path, json_path, clash_path, xhttp_path, mtr_port, diag_path, diag_token):
+    print(val)
+PY
+)
+    local lines=()
+    mapfile -t lines <<< "$state_out"
+    domain="${lines[0]:-}"
+    reality_domain="${lines[1]:-}"
+    xhttp_domain="${lines[2]:-}"
+    panel_port="${lines[3]:-}"
+    panel_path="${lines[4]:-}"
+    sub_port="${lines[5]:-}"
+    sub_path="${lines[6]:-}"
+    json_path="${lines[7]:-}"
+    clash_path="${lines[8]:-}"
+    xhttp_path="${lines[9]:-}"
+    mtr_backend_port="${lines[10]:-}"
+    diag_path="${lines[11]:-}"
+    diag_token="${lines[12]:-}"
+
+    [[ -n "$panel_port" && -n "$panel_path" && -n "$sub_port" && -n "$sub_path" && -n "$json_path" ]] \
+        || { msg_err "Failed to read existing panel/subscription settings from ${XUIDB}"; exit 1; }
+
+    if [[ -z "$mtr_backend_port" || -z "$diag_path" || -z "$diag_token" ]]; then
+        local _p1 _p2 _p3
+        read -r _p1 _p2 _p3 < <(allocate_three_ports)
+        [[ -z "$mtr_backend_port" ]] && mtr_backend_port="$_p1"
+        [[ -z "$diag_path" ]] && diag_path="/net-$(gen_random_string 12)/"
+        [[ -z "$diag_token" ]] && diag_token="$(gen_random_string 16)"
+    fi
+
+    validate_domains
+    msg_ok "Loaded existing state: domain=${domain}, reality=${reality_domain}, xhttp=${xhttp_domain}"
+}
+
+update_panel_preserve_db() {
+    local arch
+    arch=$(_arch)
+    systemctl stop x-ui 2>/dev/null || true
+
+    rm -rf /usr/local/x-ui
+    tar -zxf "${STAGE_DIR}/x-ui.tar.gz" -C /usr/local/
+    chmod +x /usr/local/x-ui/x-ui /usr/local/x-ui/x-ui.sh
+    if [[ "$arch" == "armv7" ]]; then
+        mv /usr/local/x-ui/bin/xray-linux-armv7 /usr/local/x-ui/bin/xray-linux-arm
+        chmod +x /usr/local/x-ui/bin/xray-linux-arm
+    else
+        chmod +x "/usr/local/x-ui/bin/xray-linux-${arch}"
+    fi
+    install -m 755 "${STAGE_DIR}/x-ui.sh" /usr/bin/x-ui
+
+    /usr/local/x-ui/x-ui migrate
+    /usr/local/x-ui/x-ui setting \
+        -listenIP   "127.0.0.1" \
+        -webCert    "/root/cert/${domain}/fullchain.pem" \
+        -webCertKey "/root/cert/${domain}/privkey.pem"
+
+    cp -f /usr/local/x-ui/x-ui.service.debian /etc/systemd/system/x-ui.service
+    systemctl daemon-reload
+    systemctl enable x-ui
+    msg_ok "3x-ui binary updated cleanly with existing DB and credentials preserved."
+}
+
+update_xui_db_preserve_clients() {
+    local out2 private_key_xhttp public_key_xhttp xray_bin
+    xray_bin="/usr/local/x-ui/bin/xray-linux-$(_arch)"
+    [[ -f "$xray_bin" ]] || xray_bin="/usr/local/x-ui/bin/xray-linux-arm"
+    out2=$("$xray_bin" x25519)
+    private_key_xhttp=$(echo "$out2" | grep "^PrivateKey:" | awk '{print $2}')
+    public_key_xhttp=$(echo "$out2"  | grep "^Password"   | awk '{print $3}')
+    [[ -n "$private_key_xhttp" && -n "$public_key_xhttp" ]] || { msg_err "Failed to generate x25519 keys"; exit 1; }
+
+    local geo_json emoji_flag country_name
+    geo_json=$(LC_ALL=en_US.UTF-8 curl -s --max-time 10 https://ipwho.is/ 2>/dev/null || true)
+    emoji_flag=$(echo "$geo_json" | jq -r '.flag.emoji // empty' 2>/dev/null || true)
+    country_name=$(echo "$geo_json" | jq -r '.country // empty' 2>/dev/null || true)
+    [[ -z "$emoji_flag" || "$emoji_flag" == "null" ]] && emoji_flag="🌐"
+    [[ -z "$country_name" || "$country_name" == "null" ]] && country_name="Server"
+
+    local shor_xhttp shor_xhttp_json
+    shor_xhttp=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
+                $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
+    shor_xhttp_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor_xhttp[@]}")
+
+    XUI_DB_PATH="$XUIDB" \
+    XUI_DOMAIN="$domain" \
+    XUI_REALITY_DOMAIN="$reality_domain" \
+    XUI_XHTTP_DOMAIN="$xhttp_domain" \
+    XUI_SUB_PORT="$sub_port" \
+    XUI_SUB_PATH="$sub_path" \
+    XUI_JSON_PATH="$json_path" \
+    XUI_CLASH_PATH="$clash_path" \
+    XUI_XHTTP_PATH="$xhttp_path" \
+    XUI_PRIV_XHTTP="$private_key_xhttp" \
+    XUI_PUB_XHTTP="$public_key_xhttp" \
+    XUI_EMOJI_FLAG="$emoji_flag" \
+    XUI_COUNTRY_NAME="$country_name" \
+    XUI_SHORT_IDS_XHTTP="$shor_xhttp_json" \
+    XUI_STAGE_DIR="$STAGE_DIR" \
+    python3 - <<'PY'
+import os, sqlite3, json, secrets, string, time
+
+db_path = os.environ["XUI_DB_PATH"]
+domain = os.environ["XUI_DOMAIN"]
+reality_domain = os.environ["XUI_REALITY_DOMAIN"]
+xhttp_domain = os.environ["XUI_XHTTP_DOMAIN"]
+sub_port = os.environ["XUI_SUB_PORT"]
+sub_path = os.environ["XUI_SUB_PATH"]
+json_path = os.environ["XUI_JSON_PATH"]
+clash_path = os.environ["XUI_CLASH_PATH"]
+xhttp_path = os.environ["XUI_XHTTP_PATH"]
+priv_xhttp = os.environ["XUI_PRIV_XHTTP"]
+pub_xhttp = os.environ["XUI_PUB_XHTTP"]
+emoji_flag = os.environ["XUI_EMOJI_FLAG"]
+country_name = os.environ["XUI_COUNTRY_NAME"]
+short_ids_xhttp = json.loads(os.environ["XUI_SHORT_IDS_XHTTP"])
+stage_dir = os.environ["XUI_STAGE_DIR"]
+
+dns_str = json.dumps(json.load(open(f"{stage_dir}/assets/json/dns.json")), ensure_ascii=False)
+rules_str = json.dumps(json.load(open(f"{stage_dir}/assets/json/rules.json")), ensure_ascii=False)
+
+conn = sqlite3.connect(db_path)
+cur = conn.cursor()
+
+def set_setting(k, v):
+    cur.execute("SELECT 1 FROM settings WHERE key=?", (k,))
+    if cur.fetchone():
+        cur.execute("UPDATE settings SET value=? WHERE key=?", (str(v), k))
+    else:
+        cur.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (k, str(v)))
+
+for k, v in {
+    "webListen": "127.0.0.1",
+    "subListen": "127.0.0.1",
+    "subURI": f"https://{domain}/{sub_path}/",
+    "subJsonURI": f"https://{domain}/{json_path}/",
+    "subClashPath": f"/{clash_path}/",
+    "subClashEnable": "true",
+    "subEnable": "true",
+    "subJsonEnable": "true",
+    "subJsonAlwaysArray": "true",
+    "subJsonAutoDetect": "true",
+    "subJsonUserAgentRegex": "(?i)(incy|happ|v2rayng|v2rayn|hiddify|streisand|shadowrocket|karing|nekobox|nekoray)",
+    "subJsonRoutingRules": "",
+    "subJsonDns": dns_str,
+    "subJsonRules": rules_str,
+    "subTitle": "Provider",
+    "remarkTemplate": "{{INBOUND}}",
+    "webCertFile": f"/root/cert/{domain}/fullchain.pem",
+    "webKeyFile": f"/root/cert/{domain}/privkey.pem",
+    "subCertFile": f"/root/cert/{domain}/fullchain.pem",
+    "subKeyFile": f"/root/cert/{domain}/privkey.pem",
+}.items():
+    set_setting(k, v)
+
+# Collect existing clients to attach to any newly created/converted inbounds
+now_ms = int(time.time() * 1000)
+clients_rows = cur.execute("SELECT id, email, sub_id, uuid, password, auth, limit_ip, total_gb, expiry_time, enable, tg_id, reset, reset_day, reset_weekday, reset_max, traffic_reset, traffic_reset_day, created_at FROM clients").fetchall()
+client_objs = []
+for r in clients_rows:
+    cid, email, sub_id, uuid, pwd, auth, limit_ip, total_gb, exp, enable, tg_id, reset, rday, rwk, rmax, trst, tday, c_at = r
+    client_objs.append({
+        "auth": auth, "comment": "", "created_at": c_at, "email": email,
+        "enable": bool(enable), "expiryTime": exp, "id": uuid, "limitIp": limit_ip,
+        "password": pwd, "reset": reset, "resetDay": rday, "resetMax": rmax,
+        "resetWeekday": rwk, "security": "auto", "subId": sub_id, "tgId": tg_id,
+        "totalGB": total_gb, "trafficReset": trst, "trafficResetDay": tday, "updated_at": now_ms
+    })
+
+def link_all_clients(inb_id, flow_override=""):
+    st = json.loads(cur.execute("SELECT settings FROM inbounds WHERE id=?", (inb_id,)).fetchone()[0])
+    existing_emails = {c.get("email") for c in st.get("clients", [])}
+    changed = False
+    for c_obj in client_objs:
+        if c_obj["email"] not in existing_emails:
+            st.setdefault("clients", []).append(c_obj)
+            changed = True
+    if changed:
+        cur.execute("UPDATE inbounds SET settings=? WHERE id=?", (json.dumps(st, indent=2), inb_id))
+    for r in clients_rows:
+        cid = r[0]
+        if not cur.execute("SELECT 1 FROM client_inbounds WHERE client_id=? AND inbound_id=?", (cid, inb_id)).fetchone():
+            cur.execute("INSERT INTO client_inbounds (client_id, inbound_id, flow_override, created_at) VALUES (?, ?, ?, ?)", (cid, inb_id, flow_override, now_ms))
+
+def gid():
+    return ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(16))
+
+host_cols = [r[1] for r in cur.execute("PRAGMA table_info(hosts)").fetchall()]
+has_gid = "group_id" in host_cols
+
+def upsert_host(inb_id, h_rem, addr, port, sec, fp, alpn):
+    if cur.execute("SELECT 1 FROM hosts WHERE inbound_id=?", (inb_id,)).fetchone():
+        cur.execute("UPDATE hosts SET remark=?, address=?, port=?, security=?, fingerprint=?, alpn=? WHERE inbound_id=?", (h_rem, addr, port, sec, fp, alpn, inb_id))
+    elif has_gid:
+        cur.execute("INSERT INTO hosts (inbound_id, group_id, sort_order, remark, address, port, security, fingerprint, alpn) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)", (inb_id, gid(), h_rem, addr, port, sec, fp, alpn))
+    else:
+        cur.execute("INSERT INTO hosts (inbound_id, sort_order, remark, address, port, security, fingerprint, alpn) VALUES (?, 0, ?, ?, ?, ?, ?, ?)", (inb_id, h_rem, addr, port, sec, fp, alpn))
+
+# 1. Remove obsolete WS and Trojan gRPC inbounds
+for del_id, in cur.execute("SELECT id FROM inbounds WHERE protocol='trojan' OR stream_settings LIKE '%\"network\":\"ws\"%'").fetchall():
+    cur.execute("DELETE FROM client_traffics WHERE inbound_id=?", (del_id,))
+    cur.execute("DELETE FROM client_inbounds WHERE inbound_id=?", (del_id,))
+    cur.execute("DELETE FROM hosts WHERE inbound_id=?", (del_id,))
+    cur.execute("DELETE FROM inbounds WHERE id=?", (del_id,))
+
+# 2. Preserve TCP Reality (port 8443), only ensure remark + host
+id_tcp = None
+id_xhttp = None
+id_hy2 = None
+for row_id, port, proto, stream_s in cur.execute("SELECT id, port, protocol, stream_settings FROM inbounds").fetchall():
+    st = json.loads(stream_s or "{}")
+    if proto == "vless" and st.get("network") == "tcp" and st.get("security") == "reality":
+        id_tcp = row_id
+    elif proto == "vless" and st.get("network") == "xhttp":
+        id_xhttp = row_id
+    elif proto == "hysteria":
+        id_hy2 = row_id
+
+if id_tcp is not None:
+    cur.execute("UPDATE inbounds SET remark=?, enable=1 WHERE id=?", (f"{emoji_flag} {country_name}-1", id_tcp))
+    upsert_host(id_tcp, "tcp-reality", reality_domain, 443, "same", "", "[]")
+
+sniff_on = {"enabled": True, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
+
+# 3. Convert or create XHTTP Reality (-2)
+if id_xhttp is not None:
+    old_st = json.loads(cur.execute("SELECT stream_settings FROM inbounds WHERE id=?", (id_xhttp,)).fetchone()[0])
+    if old_st.get("security") == "reality":
+        # Already XHTTP Reality: preserve keys, just update domain/mode/remark
+        old_st.setdefault("realitySettings", {})["target"] = "127.0.0.1:9444"
+        old_st["realitySettings"]["serverNames"] = [xhttp_domain]
+        old_st.setdefault("xhttpSettings", {})["host"] = xhttp_domain
+        old_st["xhttpSettings"]["mode"] = "auto"
+        old_st["xhttpSettings"]["xPaddingBytes"] = "100-200"
+        old_st["sockopt"] = {"acceptProxyProtocol": True, "domainStrategy": "UseIP"}
+        new_xhttp_st = old_st
+    else:
+        new_xhttp_st = {
+            "network": "xhttp", "security": "reality",
+            "realitySettings": {
+                "show": False, "xver": 0, "target": "127.0.0.1:9444",
+                "serverNames": [xhttp_domain], "privateKey": priv_xhttp,
+                "minClient": "", "maxClient": "", "maxTimediff": 0,
+                "shortIds": short_ids_xhttp,
+                "settings": {"publicKey": pub_xhttp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
+            },
+            "xhttpSettings": {
+                "path": f"/{xhttp_path}", "host": xhttp_domain, "headers": {},
+                "scMaxBufferedPosts": 30, "scMaxEachPostBytes": "1000000",
+                "noSSEHeader": False, "xPaddingBytes": "100-200", "mode": "auto"
+            },
+            "sockopt": {"acceptProxyProtocol": True, "domainStrategy": "UseIP"}
+        }
+    cur.execute(
+        "UPDATE inbounds SET remark=?, enable=1, listen='', port=8444, tag='inbound-8444', stream_settings=?, sniffing=? WHERE id=?",
+        (f"{emoji_flag} {country_name}-2", json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')), id_xhttp)
+    )
+else:
+    new_xhttp_st = {
+        "network": "xhttp", "security": "reality",
+        "realitySettings": {
+            "show": False, "xver": 0, "target": "127.0.0.1:9444",
+            "serverNames": [xhttp_domain], "privateKey": priv_xhttp,
+            "minClient": "", "maxClient": "", "maxTimediff": 0,
+            "shortIds": short_ids_xhttp,
+            "settings": {"publicKey": pub_xhttp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
+        },
+        "xhttpSettings": {
+            "path": f"/{xhttp_path}", "host": xhttp_domain, "headers": {},
+            "scMaxBufferedPosts": 30, "scMaxEachPostBytes": "1000000",
+            "noSSEHeader": False, "xPaddingBytes": "100-200", "mode": "auto"
+        },
+        "sockopt": {"acceptProxyProtocol": True, "domainStrategy": "UseIP"}
+    }
+    cur.execute(
+        "INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1,0,0,0,?,1,0,'',8444,'vless',?,?, 'inbound-8444', ?)",
+        (f"{emoji_flag} {country_name}-2", json.dumps({"clients": [], "decryption": "none", "fallbacks": []}, indent=2), json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')))
+    )
+    id_xhttp = cur.lastrowid
+
+link_all_clients(id_xhttp, "")
+upsert_host(id_xhttp, "xhttp-reality", xhttp_domain, 443, "same", "", "[]")
+
+# 4. Preserve or create Hysteria2 (-3)
+hy2_st = {
+    "network": "hysteria",
+    "hysteriaSettings": {"version": 2, "auth": "", "udpIdleTimeout": 60, "masquerade": {"type": "file", "dir": "/var/www/html"}},
+    "security": "tls",
+    "tlsSettings": {
+        "serverName": domain, "alpn": ["h3"],
+        "certificates": [{"certificateFile": f"/root/cert/{domain}/fullchain.pem", "keyFile": f"/root/cert/{domain}/privkey.pem", "ocspStapling": 3600}],
+        "settings": {"allowInsecure": False, "fingerprint": "firefox", "serverName": domain}
+    }
+}
+if id_hy2 is not None:
+    cur.execute(
+        "UPDATE inbounds SET remark=?, enable=1, listen='', port=443, tag='inbound-443', stream_settings=?, sniffing=? WHERE id=?",
+        (f"{emoji_flag} {country_name}-3", json.dumps(hy2_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')), id_hy2)
+    )
+else:
+    cur.execute(
+        "INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1,0,0,0,?,1,0,'',443,'hysteria',?,?, 'inbound-443', ?)",
+        (f"{emoji_flag} {country_name}-3", json.dumps({"version": 2, "clients": []}, indent=2), json.dumps(hy2_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')))
+    )
+    id_hy2 = cur.lastrowid
+
+link_all_clients(id_hy2, "")
+upsert_host(id_hy2, "hysteria2", domain, 443, "same", "firefox", '["h3"]')
+
+conn.commit()
+conn.close()
+PY
+    msg_ok "Updated DB preserving existing clients and TCP Reality."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1247,11 +1646,13 @@ verify_installation() {
     XUI_PANEL_PATH="$panel_path" \
     XUI_SUB_PATH="$sub_path" \
     XUI_JSON_PATH="$json_path" \
-    XUI_USER="$config_username" \
-    XUI_PASS="$config_password" \
+    XUI_USER="${config_username:-}" \
+    XUI_PASS="${config_password:-}" \
     XUI_MTR_PORT="$mtr_backend_port" \
+    XUI_UPDATE="$UPDATE" \
+    XUI_DB_PATH="$XUIDB" \
     python3 - <<'PY'
-import os, urllib.request, urllib.parse, http.cookiejar, json, re
+import os, urllib.request, urllib.parse, http.cookiejar, json, re, sqlite3
 
 domain = os.environ["XUI_DOMAIN"]
 panel_path = os.environ["XUI_PANEL_PATH"]
@@ -1260,37 +1661,41 @@ json_path = os.environ["XUI_JSON_PATH"]
 username = os.environ["XUI_USER"]
 password = os.environ["XUI_PASS"]
 mtr_port = int(os.environ["XUI_MTR_PORT"])
+is_update = os.environ["XUI_UPDATE"] == "y"
 
 # 1. Check mtr-backend health
 health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{mtr_port}/health", timeout=5).read().decode())
 assert health.get("ok") is True, f"mtr-backend unhealthy: {health}"
 
-# 2. Check panel login through Nginx (verify TLS + CSRF + credentials + 4 inbounds)
-# Force local resolution via 127.0.0.1? Verify public domain if DNS points here, else fallback check
+# 2. Check panel reachability through Nginx (and full login on fresh install)
 cj = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 base = f"https://{domain}/{panel_path}"
 html = opener.open(f"{base}/", timeout=10).read().decode("utf-8", errors="replace")
 m = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
 assert m, "Failed to extract CSRF token from panel page via Nginx"
-csrf = m.group(1)
 
-login_req = urllib.request.Request(
-    f"{base}/login",
-    data=urllib.parse.urlencode({"username": username, "password": password}).encode(),
-    headers={
-        "X-CSRF-Token": csrf,
-        "Origin": f"https://{domain}",
-        "Referer": f"{base}/",
-        "Content-Type": "application/x-www-form-urlencoded",
-    },
-    method="POST",
-)
-login_res = json.loads(opener.open(login_req, timeout=10).read().decode())
-assert login_res.get("success") is True, f"Panel login failed: {login_res}"
-
-inbounds_res = json.loads(opener.open(f"{base}/panel/api/inbounds/list", timeout=10).read().decode())
-assert inbounds_res.get("success") is True and len(inbounds_res.get("obj", [])) == 3, f"Unexpected inbounds: {inbounds_res}"
+if not is_update:
+    csrf = m.group(1)
+    login_req = urllib.request.Request(
+        f"{base}/login",
+        data=urllib.parse.urlencode({"username": username, "password": password}).encode(),
+        headers={
+            "X-CSRF-Token": csrf,
+            "Origin": f"https://{domain}",
+            "Referer": f"{base}/",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    login_res = json.loads(opener.open(login_req, timeout=10).read().decode())
+    assert login_res.get("success") is True, f"Panel login failed: {login_res}"
+    inbounds_res = json.loads(opener.open(f"{base}/panel/api/inbounds/list", timeout=10).read().decode())
+    assert inbounds_res.get("success") is True and len(inbounds_res.get("obj", [])) == 3, f"Unexpected inbounds: {inbounds_res}"
+else:
+    conn = sqlite3.connect(os.environ["XUI_DB_PATH"])
+    cnt = conn.execute("SELECT COUNT(*) FROM inbounds WHERE enable=1").fetchone()[0]
+    assert cnt == 3, f"Expected 3 enabled inbounds after update, got {cnt}"
 
 # 3. Verify subscription endpoints through Nginx do not 502 (expect 200 or 404 from x-ui, never 502)
 for p in (sub_path, json_path):
@@ -1300,7 +1705,7 @@ for p in (sub_path, json_path):
         code = e.code
     assert code in (200, 404), f"Unexpected HTTP {code} from https://{domain}/{p}/"
 
-print("Post-install verification passed: panel login, 3 inbounds, Nginx proxy, mtr-backend OK")
+print("Post-install verification passed: panel, 3 inbounds, Nginx proxy, mtr-backend OK")
 PY
 }
 
@@ -1309,8 +1714,12 @@ show_results() {
     printf '0\n' | x-ui | grep --color=never -i ':' || true
     msg_inf "────────────────────────────────────────────────────────────────────────────────"
     msg_inf "X-UI Panel:        https://${domain}/${panel_path}/"
-    echo -e "Username:          ${config_username}"
-    echo -e "Password:          ${config_password}"
+    if [[ "${UPDATE}" == "y" ]]; then
+        echo -e "Credentials:       Preserved (existing username & password unchanged)"
+    else
+        echo -e "Username:          ${config_username}"
+        echo -e "Password:          ${config_password}"
+    fi
     msg_inf "────────────────────────────────────────────────────────────────────────────────"
     msg_inf "Subscription Base: https://${domain}/${sub_path}/<subId>"
     msg_inf "JSON Endpoint:     https://${domain}/${json_path}/<subId>"
@@ -1323,28 +1732,40 @@ show_results() {
 # MAIN
 # ─────────────────────────────────────────────────────────────────────────────
 main() {
-    validate_domains
-    install_packages
-    get_server_ip
+    if [[ "${UPDATE}" == "y" ]]; then
+        install_packages
+        get_server_ip
+        load_existing_state_for_update
+        stage_downloads
+        get_ssl_certs
+        backup_existing_state
+        update_panel_preserve_db
+        update_xui_db_preserve_clients
+    else
+        validate_domains
+        install_packages
+        get_server_ip
 
-    # Allocate 3 unique ports & random credentials AFTER netcat/python3 are installed
-    read -r sub_port panel_port mtr_backend_port < <(allocate_three_ports)
+        # Allocate 3 unique ports & random credentials AFTER netcat/python3 are installed
+        read -r sub_port panel_port mtr_backend_port < <(allocate_three_ports)
 
-    sub_path=$(gen_random_string 10)
-    json_path=$(gen_random_string 10)
-    clash_path=$(gen_random_string 16)
-    panel_path=$(gen_random_string 10)
-    xhttp_path=$(gen_random_string 10)
-    config_username=$(gen_random_string 10)
-    config_password=$(gen_random_string 12)
-    diag_path="/net-$(gen_random_string 12)/"
-    diag_token=$(gen_random_string 16)
+        sub_path=$(gen_random_string 10)
+        json_path=$(gen_random_string 10)
+        clash_path=$(gen_random_string 16)
+        panel_path=$(gen_random_string 10)
+        xhttp_path=$(gen_random_string 10)
+        config_username=$(gen_random_string 10)
+        config_password=$(gen_random_string 12)
+        diag_path="/net-$(gen_random_string 12)/"
+        diag_token=$(gen_random_string 16)
 
-    stage_downloads
-    get_ssl_certs
-    backup_existing_state
-    install_panel
-    configure_xui_db
+        stage_downloads
+        get_ssl_certs
+        backup_existing_state
+        install_panel
+        configure_xui_db
+    fi
+
     configure_nginx
     install_clash_sub
     install_fake_site
