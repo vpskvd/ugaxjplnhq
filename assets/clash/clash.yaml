@@ -70,7 +70,7 @@ tun:
     - tcp://any:53
   auto-route: true
   auto-detect-interface: true
-  mtu: 9000
+  mtu: 1400
   strict-route: true
   route-exclude-address:
     - 10.0.0.0/8
@@ -109,6 +109,7 @@ dns:
     - stun.*.*
     - stun.*.*.*
     - +.stun.*.*
+    - +.discord.media
     - +.xboxlive.com
     - xbox.*.*.microsoft.com
     - "*.*.stun.playstation.net"
@@ -307,7 +308,7 @@ rule-providers:
     behavior: domain
     format: mrs
     proxy: VPN
-    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-08-17_09-09/discord_domain.mrs
+    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/discord_domain.mrs
     path: ./rule-sets/itdog-discord-domains.mrs
     interval: 86400
   itdog-discord-ipcidr:
@@ -315,7 +316,7 @@ rule-providers:
     behavior: ipcidr
     format: mrs
     proxy: VPN
-    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-08-17_09-09/discord_ipcidr.mrs
+    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/discord_ipcidr.mrs
     path: ./rule-sets/itdog-discord-ipcidr.mrs
     interval: 86400
   itdog-cloudflare-domains:
@@ -323,7 +324,7 @@ rule-providers:
     behavior: domain
     format: mrs
     proxy: VPN
-    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-08-17_09-09/cloudflare_domain.mrs
+    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/cloudflare_domain.mrs
     path: ./rule-sets/itdog-cloudflare-domains.mrs
     interval: 86400
   itdog-cloudflare-ipcidr:
@@ -331,7 +332,7 @@ rule-providers:
     behavior: ipcidr
     format: mrs
     proxy: VPN
-    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-08-17_09-09/cloudflare_ipcidr.mrs
+    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/cloudflare_ipcidr.mrs
     path: ./rule-sets/itdog-cloudflare-ipcidr.mrs
     interval: 86400
   discord-voiceips:
@@ -600,7 +601,14 @@ rules:
   - "PROCESS-NAME-REGEX,(?i).*vesktop.*,Discord"
   - "RULE-SET,itdog-discord-domains,Discord"
   - "RULE-SET,itdog-discord-ipcidr,Discord"
-  - "AND,((RULE-SET,discord-voiceips),(NETWORK,udp),(DST-PORT,50000-50100)),Discord"
+  - "DOMAIN-SUFFIX,discord.com,Discord"
+  - "DOMAIN-SUFFIX,discord.gg,Discord"
+  - "DOMAIN-SUFFIX,discord.media,Discord"
+  - "DOMAIN-SUFFIX,discordapp.com,Discord"
+  - "DOMAIN-SUFFIX,discordapp.net,Discord"
+  - "DOMAIN-SUFFIX,discordcdn.com,Discord"
+  - "AND,((RULE-SET,discord-voiceips),(NETWORK,udp),(DST-PORT,19294-19344)),Discord"
+  - "AND,((RULE-SET,discord-voiceips),(NETWORK,udp),(DST-PORT,50000-65535)),Discord"
   - "RULE-SET,ru-bundle,VPN"
   - "RULE-SET,refilter_domains,VPN"
   - "RULE-SET,category-ban-ru,VPN"

@@ -5,7 +5,7 @@
 ## Интерактивная установка
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.2/install.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.3/install.sh)
 ```
 
 Скрипт запросит три сабдомена (для каждого устанавливается отдельный случайный сайт-заглушка):
@@ -16,7 +16,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.2/insta
 ## Установка в одну команду с параметрами
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.2/install.sh) \
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.3/install.sh) \
   -subdomain panel.example.com \
   -reality_domain tcp.example.com \
   -xhttp_domain xhttp.example.com
@@ -27,5 +27,5 @@ bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.2/insta
 ## Удаление (удаляются только компоненты установщика, сторонние сайты Nginx сохраняются)
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.2/install.sh) -uninstall y
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.3/install.sh) -uninstall y
 ```

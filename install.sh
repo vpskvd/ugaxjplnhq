@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.2.2}"
+GITHUB_REF="${GITHUB_REF:-v1.2.3}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -27,15 +27,15 @@ declare -A XUI_TAR_SHA256=(
 )
 XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df60523b0d0"
 
-# Pinned SHA-256 checksums for installer assets (verified at v1.1.0)
+# Pinned SHA-256 checksums for installer assets
 declare -A ASSET_SHA256=(
-    ["assets/clash/clash.yaml"]="495eba56c59fea3b33cfa59a7e200066097b7aaa0249a136086048301a227578"
-    ["assets/diagnostics/mtr-backend.py"]="890e20b6379c3f702a673a657a4694b1bc07f41f5b6f929da913effc63aa8236"
+    ["assets/clash/clash.yaml"]="d76c40851ca71933eba98a3f72bb682af2c449e8e94bb16148c9ecf9dfcab1da"
+    ["assets/diagnostics/mtr-backend.py"]="048107509ec41f207dd4a6eeaed0e42320aa1504fc9c20140b41fcd16c491d5e"
     ["assets/diagnostics/index.html"]="81c23969052ce49d5a219a8d39fdb4ae8a30596048f959500ca2a85aec4c22f2"
     ["assets/diagnostics/librespeed/speedtest.js"]="547fe95eac9c25c1894a479c7189fff4ea3150d42108abb357644a665e4640c2"
     ["assets/diagnostics/librespeed/speedtest_worker.js"]="1474191964a47cda84011070415a1a622f8d139a17a3ed8af7d22adfa8473b34"
     ["assets/json/dns.json"]="5ef38df263b94f9e6b7f89f00b57c983625fee3f51bc66a59855de5e26b7378f"
-    ["assets/json/rules.json"]="3a072d549a9c8c20748f473be177351bc00b68b0b1f3f7e9ecdcedb3bb2fed12"
+    ["assets/json/rules.json"]="423e179df0ea9637541dd1ea101c8bfaf444cab11380bc798d3012ad060239f1"
 )
 
 # ─── Default argument values ─────────────────────────────────────────────────
@@ -690,11 +690,20 @@ for row_id, port, proto, stream_s in cur.execute("SELECT id, port, protocol, str
     elif proto == "hysteria":
         id_hy2 = row_id
 
-if id_tcp is not None:
-    cur.execute("UPDATE inbounds SET remark=?, enable=1 WHERE id=?", (f"{emoji_flag} {country_name}-1", id_tcp))
-    upsert_host(id_tcp, "tcp-reality", reality_domain, 443, "same", "", "[]")
-
 sniff_on = {"enabled": True, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
+
+if id_tcp is not None:
+    tcp_st = json.loads(cur.execute("SELECT settings FROM inbounds WHERE id=?", (id_tcp,)).fetchone()[0])
+    tcp_changed = False
+    for c in tcp_st.get("clients", []):
+        if not c.get("flow"):
+            c["flow"] = "xtls-rprx-vision"
+            tcp_changed = True
+    if tcp_changed:
+        cur.execute("UPDATE inbounds SET settings=? WHERE id=?", (json.dumps(tcp_st, indent=2), id_tcp))
+    cur.execute("UPDATE client_inbounds SET flow_override='xtls-rprx-vision' WHERE inbound_id=? AND (flow_override IS NULL OR flow_override='')", (id_tcp,))
+    cur.execute("UPDATE inbounds SET remark=?, enable=1, sniffing=? WHERE id=?", (f"{emoji_flag} {country_name}-1", json.dumps(sniff_on, separators=(',', ':')), id_tcp))
+    upsert_host(id_tcp, "tcp-reality", reality_domain, 443, "same", "firefox", "[]")
 
 # 3. Convert or create XHTTP Reality (-2)
 if id_xhttp is not None:
@@ -706,7 +715,7 @@ if id_xhttp is not None:
         old_st.setdefault("xhttpSettings", {})["host"] = xhttp_domain
         old_st["xhttpSettings"]["mode"] = "auto"
         old_st["xhttpSettings"]["xPaddingBytes"] = "100-200"
-        old_st["sockopt"] = {"acceptProxyProtocol": True, "domainStrategy": "UseIP"}
+        old_st["sockopt"] = {"acceptProxyProtocol": True}
         new_xhttp_st = old_st
     else:
         new_xhttp_st = {
@@ -723,7 +732,7 @@ if id_xhttp is not None:
                 "scMaxBufferedPosts": 30, "scMaxEachPostBytes": "1000000",
                 "noSSEHeader": False, "xPaddingBytes": "100-200", "mode": "auto"
             },
-            "sockopt": {"acceptProxyProtocol": True, "domainStrategy": "UseIP"}
+            "sockopt": {"acceptProxyProtocol": True}
         }
     cur.execute(
         "UPDATE inbounds SET remark=?, enable=1, listen='', port=8444, tag='inbound-8444', stream_settings=?, sniffing=? WHERE id=?",
@@ -744,7 +753,7 @@ else:
             "scMaxBufferedPosts": 30, "scMaxEachPostBytes": "1000000",
             "noSSEHeader": False, "xPaddingBytes": "100-200", "mode": "auto"
         },
-        "sockopt": {"acceptProxyProtocol": True, "domainStrategy": "UseIP"}
+        "sockopt": {"acceptProxyProtocol": True}
     }
     cur.execute(
         "INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1,0,0,0,?,1,0,'',8444,'vless',?,?, 'inbound-8444', ?)",
@@ -753,7 +762,7 @@ else:
     id_xhttp = cur.lastrowid
 
 link_all_clients(id_xhttp, "")
-upsert_host(id_xhttp, "xhttp-reality", xhttp_domain, 443, "same", "", "[]")
+upsert_host(id_xhttp, "xhttp-reality", xhttp_domain, 443, "same", "firefox", "[]")
 
 # 4. Preserve or create Hysteria2 (-3)
 hy2_st = {
@@ -763,7 +772,7 @@ hy2_st = {
     "tlsSettings": {
         "serverName": domain, "alpn": ["h3"],
         "certificates": [{"certificateFile": f"/root/cert/{domain}/fullchain.pem", "keyFile": f"/root/cert/{domain}/privkey.pem", "ocspStapling": 3600}],
-        "settings": {"allowInsecure": False, "fingerprint": "firefox", "serverName": domain}
+        "settings": {"allowInsecure": False, "fingerprint": "", "serverName": domain}
     }
 }
 if id_hy2 is not None:
@@ -779,7 +788,7 @@ else:
     id_hy2 = cur.lastrowid
 
 link_all_clients(id_hy2, "")
-upsert_host(id_hy2, "hysteria2", domain, 443, "same", "firefox", '["h3"]')
+upsert_host(id_hy2, "hysteria2", domain, 443, "same", "", '["h3"]')
 
 conn.commit()
 conn.close()
@@ -979,7 +988,6 @@ def insert_inbound(remark, enable, listen, port, proto, settings_obj, stream_obj
     )
     return cur.lastrowid
 
-sniff_off = {"enabled": False, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
 sniff_on  = {"enabled": True,  "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
 
 # 1. VLESS TCP Reality
@@ -999,7 +1007,7 @@ id_tcp = insert_inbound(
         },
         "tcpSettings": {"acceptProxyProtocol": True, "header": {"type": "none"}}
     },
-    "inbound-8443", sniff_off
+    "inbound-8443", sniff_on
 )
 
 # 2. VLESS XHTTP Reality
@@ -1027,7 +1035,7 @@ id_xhttp = insert_inbound(
             "xPaddingBytes": "100-200",
             "mode": "auto"
         },
-        "sockopt": {"acceptProxyProtocol": True, "domainStrategy": "UseIP"}
+        "sockopt": {"acceptProxyProtocol": True}
     },
     "inbound-8444", sniff_on
 )
@@ -1051,7 +1059,7 @@ id_hy2 = insert_inbound(
                 "keyFile": f"/root/cert/{domain}/privkey.pem",
                 "ocspStapling": 3600
             }],
-            "settings": {"allowInsecure": False, "fingerprint": "firefox", "serverName": domain}
+            "settings": {"allowInsecure": False, "fingerprint": "", "serverName": domain}
         }
     },
     "inbound-443", sniff_on
@@ -1064,9 +1072,9 @@ def gid():
     return ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(16))
 
 hosts_data = [
-    (id_tcp,   "tcp-reality",   reality_domain, 443, "same", "",        "[]"),
-    (id_xhttp, "xhttp-reality", xhttp_domain,   443, "same", "",        "[]"),
-    (id_hy2,   "hysteria2",     domain,         443, "same", "firefox", '["h3"]'),
+    (id_tcp,   "tcp-reality",   reality_domain, 443, "same", "firefox", "[]"),
+    (id_xhttp, "xhttp-reality", xhttp_domain,   443, "same", "firefox", "[]"),
+    (id_hy2,   "hysteria2",     domain,         443, "same", "",        '["h3"]'),
 ]
 for inb_id, h_rem, addr, port, sec, fp, alpn in hosts_data:
     if has_gid:
@@ -1140,7 +1148,6 @@ upstream www        { server 127.0.0.1:7443; }
 
 server {
     proxy_protocol on;
-    set_real_ip_from unix:;
     listen     443;
     listen     [::]:443;
     proxy_pass \$sni_name;
@@ -1599,8 +1606,14 @@ tune_system() {
         "net.ipv4.tcp_window_scaling=1"
         "net.core.rmem_max=16777216"
         "net.core.wmem_max=16777216"
+        "net.core.rmem_default=2621440"
+        "net.core.wmem_default=2621440"
+        "net.core.netdev_max_backlog=16384"
         "net.ipv4.tcp_rmem=4096 87380 16777216"
         "net.ipv4.tcp_wmem=4096 65536 16777216"
+        "net.ipv4.udp_rmem_min=8192"
+        "net.ipv4.udp_wmem_min=8192"
+        "net.ipv4.tcp_mtu_probing=1"
     )
     for p in "${params[@]}"; do
         grep -qxF "$p" /etc/sysctl.conf || echo "$p" >> /etc/sysctl.conf

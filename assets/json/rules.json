@@ -24,6 +24,19 @@
   },
   {
     "domain": [
+      "domain:discord.com",
+      "domain:discord.gg",
+      "domain:discord.media",
+      "domain:discordapp.com",
+      "domain:discordapp.net",
+      "domain:discordcdn.com",
+      "domain:discordstatus.com"
+    ],
+    "outboundTag": "proxy",
+    "type": "field"
+  },
+  {
+    "domain": [
       "regexp:\\.(ru|xn--p1ai|xn--80adxhks|xn--p1acf|xn--d1acj3b|xn--80asehdb|xn--80aswg|xn--c1avg|moscow|tatar|yandex)$",
       "keyword:yandex",
       "keyword:yastat",

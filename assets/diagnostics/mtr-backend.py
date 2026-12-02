@@ -171,8 +171,14 @@ def fetch_clash_proxies(sub_id: str) -> tuple[list[dict], dict[str, str]]:
     parsed = yaml.safe_load(raw) or {}
     proxies = parsed.get("proxies") or []
     for p in proxies:
-        if isinstance(p, dict) and p.get("type") == "vless" and isinstance(p.get("reality-opts"), dict):
-            p["reality-opts"]["support-x25519mlkem768"] = True
+        if not isinstance(p, dict):
+            continue
+        p.setdefault("udp", True)
+        if p.get("type") == "vless":
+            if isinstance(p.get("reality-opts"), dict):
+                p["reality-opts"]["support-x25519mlkem768"] = True
+            if p.get("network", "tcp") == "tcp":
+                p.setdefault("packet-encoding", "xudp")
     return proxies, pass_headers
 
 # ── HTTP handler ───────────────────────────────────────────────────────────────
