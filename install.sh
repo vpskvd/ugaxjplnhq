@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.2.1}"
+GITHUB_REF="${GITHUB_REF:-v1.2.2}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -63,7 +63,6 @@ Usage: $0 [options]
   -subdomain <domain>         Primary domain (panel, subs, Hysteria2)
   -reality_domain <domain>    Separate domain for VLESS TCP Reality camouflage
   -xhttp_domain <domain>      Separate domain for VLESS XHTTP Reality camouflage
-  -update y                   Upgrade existing server preserving DB, clients, TCP Reality & panel password
   -version <tag>              3x-ui release tag (default: ${PANEL_VERSION})
   -github_ref <ref>           Installer repository ref/tag (default: ${GITHUB_REF})
   -force y|n                  Overwrite existing x-ui/nginx configs on fresh install (backs up first)
