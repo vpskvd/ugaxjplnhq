@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.2.4}"
+GITHUB_REF="${GITHUB_REF:-v1.2.5}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -1148,8 +1148,13 @@ upstream www        { server 127.0.0.1:7443; }
 
 server {
     proxy_protocol on;
-    listen     443;
-    listen     [::]:443;
+    listen     443 so_keepalive=5m:30s:3;
+    listen     [::]:443 so_keepalive=5m:30s:3;
+    proxy_connect_timeout 10s;
+    proxy_timeout 30m;
+    proxy_buffer_size 64k;
+    tcp_nodelay on;
+    proxy_socket_keepalive on;
     proxy_pass \$sni_name;
     ssl_preread on;
 }
@@ -1165,6 +1170,9 @@ EOF
     grep -xqF "worker_rlimit_nofile 16384;" /etc/nginx/nginx.conf \
         || echo "worker_rlimit_nofile 16384;" >> /etc/nginx/nginx.conf
     sed -i "/worker_connections/c\worker_connections 4096;" /etc/nginx/nginx.conf
+    sed -i 's/^[[:space:]]*#[[:space:]]*multi_accept on;/\tmulti_accept on;/' /etc/nginx/nginx.conf
+    grep -Eq '^[[:space:]]*multi_accept on;' /etc/nginx/nginx.conf \
+        || sed -i '/worker_connections 4096;/a\\tmulti_accept on;' /etc/nginx/nginx.conf
 
     cat > /etc/nginx/sites-available/80.conf <<EOF
 server {
