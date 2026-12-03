@@ -1,15 +1,6 @@
 mixed-port: 7890
-socks-port: 7891
-redir-port: 7892
-allow-lan: true
-bind-address: "*"
-lan-allowed-ips:
-  - 127.0.0.0/8
-  - 10.0.0.0/8
-  - 172.16.0.0/12
-  - 192.168.0.0/16
-  - "::1/128"
-  - fc00::/7
+allow-lan: false
+bind-address: "127.0.0.1"
 mode: rule
 log-level: info
 ipv6: false
@@ -19,7 +10,6 @@ unified-delay: true
 keep-alive-interval: 30
 keep-alive-idle: 30
 external-controller: 127.0.0.1:9090
-global-client-fingerprint: chrome
 
 profile:
   store-selected: true
@@ -35,7 +25,6 @@ sniffer:
       ports:
         - 80
         - "8080-8880"
-      override-destination: true
     TLS:
       ports:
         - 443
@@ -44,9 +33,8 @@ sniffer:
       ports:
         - 443
         - 8443
-      override-destination: true
   skip-dst-address:
-    - 224.0.0.0/3
+    - 224.0.0.0/4
     - 10.0.0.0/8
     - 127.0.0.0/8
     - 100.64.0.0/10
@@ -79,7 +67,7 @@ tun:
     - 169.254.0.0/16
     - 172.16.0.0/12
     - 192.168.0.0/16
-    - 224.0.0.0/3
+    - 224.0.0.0/4
 
 dns:
   enable: true
@@ -94,6 +82,7 @@ dns:
     - rule-set:geosite-private
     - +.lan
     - +.local
+    - +.home.arpa
     - +.localhost
     - +.msftconnecttest.com
     - +.msftncsi.com
@@ -103,9 +92,7 @@ dns:
     - time.windows.com
     - time.nist.gov
     - +.time.apple.com
-    - time.apple.com
     - +.time.google.com
-    - time.google.com
     - stun.*.*
     - stun.*.*.*
     - +.stun.*.*
@@ -113,26 +100,27 @@ dns:
     - +.xboxlive.com
     - xbox.*.*.microsoft.com
     - "*.*.stun.playstation.net"
-    - +.ipv6.microsoft.com
+  # Bootstrap and proxy hostnames cannot depend on the VPN being up.
+  respect-rules: false
   default-nameserver:
-    - 77.88.8.8
-    - 1.1.1.1
-    - 8.8.8.8
-  nameserver:
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
   proxy-server-nameserver:
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
+  nameserver:
+    - "https://1.1.1.1/dns-query#VPN"
+    - "https://8.8.8.8/dns-query#VPN"
   direct-nameserver:
-    - https://77.88.8.8/dns-query
-    - 77.88.8.8
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+  direct-nameserver-follow-policy: true
   nameserver-policy:
-    rule-set:geosite-ru:
-      - https://77.88.8.8/dns-query
-      - 77.88.8.8
-    "rule-set:ads_all,oisd_big":
-      - rcode://refused
+    "+.lan": system
+    "+.local": system
+    "+.home.arpa": system
+    "+.discord.media":
+      - "https://1.1.1.1/dns-query#Discord"
 
 ${PROXIES_BLOCK}
 
@@ -140,267 +128,272 @@ proxy-groups:
   - name: VPN
     icon: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Global.png
     type: select
+    empty-fallback: REJECT
     proxies:
 ${PROXY_NAMES_BLOCK}
   - name: YouTube
     icon: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/YouTube.png
     type: select
+    empty-fallback: REJECT
     proxies:
 ${PROXY_NAMES_BLOCK}
   - name: Discord
     icon: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Discord.png
     type: select
+    empty-fallback: REJECT
     proxies:
 ${PROXY_NAMES_BLOCK}
   - name: Telegram
     icon: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Telegram.png
     type: select
+    empty-fallback: REJECT
     proxies:
 ${PROXY_NAMES_BLOCK}
+  - name: FINAL
+    type: select
+    proxies:
+      - DIRECT
+      - VPN
+      - REJECT
 
 rule-providers:
   geosite-private:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/private.mrs
     path: ./rule-sets/geosite-private.mrs
     interval: 86400
   geoip-private:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/private.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geoip/private.mrs
     path: ./rule-sets/geoip-private.mrs
     interval: 86400
   geosite-ru:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ru.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/category-ru.mrs
     path: ./rule-sets/geosite-ru.mrs
     interval: 86400
   geoip-ru:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/ru.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geoip/ru.mrs
     path: ./rule-sets/geoip-ru.mrs
     interval: 86400
   ru-apps:
     type: http
     behavior: classical
     format: yaml
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/ru-app-list.yaml
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/other/ru-app-list.yaml
     path: ./rule-sets/ru-apps.yaml
     interval: 86400
   oisd_big:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/oisd/big.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/oisd/big.mrs
     path: ./rule-sets/oisd_big.mrs
     interval: 86400
   ads_all:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ads-all.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/category-ads-all.mrs
     path: ./rule-sets/ads_all.mrs
     interval: 86400
   torrent-trackers:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/torrent-trackers.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/other/torrent-trackers.mrs
     path: ./rule-sets/torrent-trackers.mrs
     interval: 86400
   torrent-clients:
     type: http
     behavior: classical
     format: yaml
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/torrent-clients.yaml
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/other/torrent-clients.yaml
     path: ./rule-sets/torrent-clients.yaml
     interval: 86400
   games-direct:
     type: http
     behavior: classical
     format: yaml
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/games-direct.yaml
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/other/games-direct.yaml
     path: ./rule-sets/games-direct.yaml
     interval: 86400
   ru-bundle:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/ru-bundle/rule.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/ru-bundle/rule.mrs
     path: ./rule-sets/ru-bundle.mrs
     interval: 86400
   category-ban-ru:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/category-ban-ru.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/other/category-ban-ru.mrs
     path: ./rule-sets/category-ban-ru.mrs
     interval: 86400
   youtube:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/youtube.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/youtube.mrs
     path: ./rule-sets/youtube.mrs
     interval: 86400
   geosite-ru-davoyan:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/Davoyan/mihomo-rule-sets@main/rules/category-ru.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/Davoyan/mihomo-rule-sets@bf227136830416ccb57278a6e19c0c4ff5b5804e/rules/category-ru.mrs
     path: ./rule-sets/geosite-ru-davoyan.mrs
     interval: 86400
   refilter_domains:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/re-filter/domain-rule.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/re-filter/domain-rule.mrs
     path: ./rule-sets/refilter-domains.mrs
     interval: 86400
   refilter_ipsum:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/re-filter/ip-rule.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/re-filter/ip-rule.mrs
     path: ./rule-sets/refilter-ips.mrs
     interval: 86400
   telegram-domains:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/telegram.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/telegram.mrs
     path: ./rule-sets/telegram-domains.mrs
     interval: 86400
   telegram-ips:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/telegram.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geoip/telegram.mrs
     path: ./rule-sets/telegram-ips.mrs
     interval: 86400
   itdog-discord-domains:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/discord_domain.mrs
+    proxy: DIRECT
+    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-11-30_21-36/discord_domain.mrs
     path: ./rule-sets/itdog-discord-domains.mrs
     interval: 86400
   itdog-discord-ipcidr:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/discord_ipcidr.mrs
+    proxy: DIRECT
+    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-11-30_21-36/discord_ipcidr.mrs
     path: ./rule-sets/itdog-discord-ipcidr.mrs
     interval: 86400
   itdog-cloudflare-domains:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/cloudflare_domain.mrs
+    proxy: DIRECT
+    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-11-30_21-36/cloudflare_domain.mrs
     path: ./rule-sets/itdog-cloudflare-domains.mrs
     interval: 86400
   itdog-cloudflare-ipcidr:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/cloudflare_ipcidr.mrs
+    proxy: DIRECT
+    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-11-30_21-36/cloudflare_ipcidr.mrs
     path: ./rule-sets/itdog-cloudflare-ipcidr.mrs
     interval: 86400
   discord-voiceips:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@main/other/discord-voice-ip-list.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@e2fc8448a22f1c2fb72ea96d26e17e16923bce0d/other/discord-voice-ip-list.mrs
     path: ./rule-sets/discord-voiceips.mrs
     interval: 86400
   twitch-domains:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/twitch.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/twitch.mrs
     path: ./rule-sets/twitch-domains.mrs
     interval: 86400
   tiktok-domains:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/tiktok.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/tiktok.mrs
     path: ./rule-sets/tiktok-domains.mrs
     interval: 86400
   ai:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/category-ai-!cn.mrs
     path: ./rule-sets/ai.mrs
     interval: 86400
   cloudflare-ips:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cloudflare.mrs
+    proxy: DIRECT
+    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@5cd0bff8713cd111d97cda586078da09d150924f/geo/geoip/cloudflare.mrs
     path: ./rule-sets/cloudflare-ips.mrs
     interval: 86400
   hetzner-domains:
     type: http
     behavior: domain
     format: mrs
-    proxy: VPN
-    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/hetzner.mrs
+    proxy: DIRECT
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/5cd0bff8713cd111d97cda586078da09d150924f/geo/geosite/hetzner.mrs
     path: ./rule-sets/hetzner-domains.mrs
     interval: 86400
   hetzner-ipcidr:
     type: http
     behavior: ipcidr
     format: mrs
-    proxy: VPN
-    url: https://github.com/zxc-rv/zkeenip-rulesets/releases/latest/download/hetzner@ipcidr.mrs
+    proxy: DIRECT
+    url: https://github.com/zxc-rv/zkeenip-rulesets/releases/download/lists-20261129-054637-144dbc4/hetzner@ipcidr.mrs
     path: ./rule-sets/hetzner-ipcidr.mrs
     interval: 86400
-  quic_block:
-    type: inline
-    behavior: classical
-    payload:
-      - "AND,((NETWORK,udp),(DST-PORT,443))"
   ip-check:
     type: inline
     behavior: classical
     payload:
-      - "DOMAIN-KEYWORD,2ip"
+      - "DOMAIN-SUFFIX,2ip.ru"
       - "DOMAIN,ipwho.is"
       - "DOMAIN,api.myip.com"
       - "DOMAIN,ipapi.co"
@@ -408,95 +401,47 @@ rule-providers:
       - "DOMAIN,ip-api.com"
       - "DOMAIN,ipinfo.io"
       - "DOMAIN,api.ip.sb"
-      - "DOMAIN,flclashx.app"
   push-direct:
     type: inline
     behavior: classical
     payload:
-      - "IP-CIDR,17.0.0.0/8,no-resolve"
       - "DOMAIN-SUFFIX,push.apple.com"
-      - "DST-PORT,5223"
-      - "DOMAIN-SUFFIX,fcm.googleapis.com"
-      - "DOMAIN-SUFFIX,fcm-xmpp.googleapis.com"
-      - "DOMAIN-KEYWORD,mtalk"
-      - "DST-PORT,5228-5230"
-  my-proxy:
+      - "DOMAIN,fcm.googleapis.com"
+      - "DOMAIN,fcm-xmpp.googleapis.com"
+      - "DOMAIN-SUFFIX,mtalk.google.com"
+      - "AND,((NETWORK,tcp),(DST-PORT,5223),(IP-CIDR,17.0.0.0/8,no-resolve))"
+  force-vpn:
     type: inline
     behavior: classical
     payload:
-      - "DOMAIN-KEYWORD,spurdoverse"
-      - "DOMAIN-KEYWORD,wakatime"
-      - "DOMAIN-KEYWORD,varglua"
-      - "DOMAIN-KEYWORD,gcore"
-      - "DOMAIN-KEYWORD,anitype"
-      - "DOMAIN-KEYWORD,67anitype"
-      - "DOMAIN-KEYWORD,plisio"
-      - "DOMAIN-KEYWORD,pellix"
-      - "DOMAIN-KEYWORD,btcpay"
-      - "DOMAIN-KEYWORD,slack"
-      - "DOMAIN-KEYWORD,viktor"
-      - "DOMAIN-KEYWORD,uiparser"
-      - "DOMAIN-KEYWORD,petuh.me"
-      - "DOMAIN-KEYWORD,animego"
-      - "DOMAIN-KEYWORD,xernel.cc"
-      - "DOMAIN-KEYWORD,nextcheat"
-      - "DOMAIN-KEYWORD,malevolencecheats"
-      - "DOMAIN-KEYWORD,eden.moe"
-      - "DST-PORT,1337"
-  media-proxy:
-    type: inline
-    behavior: classical
-    payload:
-      - "DOMAIN-KEYWORD,tiktok"
-      - "DOMAIN-KEYWORD,tiktokcdn"
-      - "DOMAIN-KEYWORD,tiktokv"
-      - "DOMAIN-KEYWORD,byteoversea"
-      - "DOMAIN-KEYWORD,bytecdn"
-      - "DOMAIN-KEYWORD,byted"
-      - "DOMAIN-KEYWORD,ibytedtos"
-      - "DOMAIN-KEYWORD,ibyteimg"
-      - "DOMAIN-KEYWORD,spotify"
-      - "DOMAIN-KEYWORD,scdn"
-      - "DOMAIN-KEYWORD,spotifycdn"
-      - "DOMAIN-KEYWORD,musica"
-      - "DOMAIN-KEYWORD,muscdn"
-      - "DOMAIN-KEYWORD,musemuse"
+      - "DOMAIN-SUFFIX,eden.moe"
+      - "DOMAIN-SUFFIX,xernel.cc"
+      - "DOMAIN-SUFFIX,gitverse.ru"
+      - "DOMAIN-SUFFIX,animego.org"
+      - "DOMAIN-SUFFIX,animego.ru"
+      - "DOMAIN-SUFFIX,wakatime.com"
+      - "DOMAIN-SUFFIX,gcore.com"
+      - "DOMAIN-SUFFIX,plisio.net"
+      - "DOMAIN-SUFFIX,btcpayserver.org"
+      - "DOMAIN-SUFFIX,slack.com"
+      - "DOMAIN-SUFFIX,slack-edge.com"
+      - "DOMAIN-SUFFIX,slack-msgs.com"
 
 rules:
-  - "DST-PORT,27015,DIRECT"
-  - "DST-PORT,27017,DIRECT"
-  - "PROCESS-NAME,deadlock.exe,DIRECT"
-  - "PROCESS-NAME,project8.exe,DIRECT"
-  - "IP-CIDR,185.103.100.240/32,DIRECT,no-resolve"
-  - "IP-CIDR,57.131.202.247/32,DIRECT,no-resolve"
-  - "IP-CIDR,168.235.125.182/32,DIRECT,no-resolve"
-  - "IP-CIDR,168.235.73.216/32,DIRECT,no-resolve"
-  - "IP-CIDR,107.191.102.107/32,DIRECT,no-resolve"
-  - "IP-CIDR,107.161.24.117/32,DIRECT,no-resolve"
-  - "IP-CIDR,168.235.65.179/32,DIRECT,no-resolve"
-  - "IP-CIDR,162.159.140.0/24,VPN,no-resolve"
-  - "IP-CIDR,172.64.150.0/24,VPN,no-resolve"
-  - "IP-CIDR,172.64.152.0/24,VPN,no-resolve"
-  - "IP-CIDR,172.64.153.0/24,VPN,no-resolve"
-  - "IP-CIDR,172.64.154.0/24,VPN,no-resolve"
-  - "IP-CIDR,172.64.155.0/24,VPN,no-resolve"
-  - "IP-CIDR,172.64.146.15/32,VPN,no-resolve"
-  - "IP-CIDR,172.64.148.171/32,VPN,no-resolve"
-  - "IP-CIDR,104.18.32.0/24,VPN,no-resolve"
-  - "IP-CIDR,104.18.33.0/24,VPN,no-resolve"
-  - "IP-CIDR,104.18.35.28/32,VPN,no-resolve"
-  - "IP-CIDR,104.18.37.0/24,VPN,no-resolve"
-  - "IP-CIDR,104.18.39.85/32,VPN,no-resolve"
-  - "IP-CIDR,104.18.41.241/32,VPN,no-resolve"
-  - "IP-CIDR,172.66.0.243/32,VPN,no-resolve"
-  - "IP-CIDR,188.114.98.0/24,VPN,no-resolve"
-  - "IP-CIDR,188.114.99.0/24,VPN,no-resolve"
-  - "IP-CIDR,64.239.123.129/32,VPN,no-resolve"
-  - "IP-CIDR,64.239.109.129/32,VPN,no-resolve"
-  - "IP-CIDR,150.171.110.121/32,VPN,no-resolve"
-  - "IP-CIDR,3.248.123.157/32,VPN,no-resolve"
-  - "IP-CIDR,76.76.21.241/32,VPN,no-resolve"
-  - "IP-CIDR,20.118.112.99/32,VPN,no-resolve"
+  # Local networks and push services
+  - "RULE-SET,geoip-private,DIRECT,no-resolve"
+  - "RULE-SET,geosite-private,DIRECT"
+  - "RULE-SET,push-direct,DIRECT"
+  - "DOMAIN-SUFFIX,sberbank.ru,DIRECT"
+  - "DOMAIN-SUFFIX,sber.ru,DIRECT"
+  - "DOMAIN-SUFFIX,gosuslugi.ru,DIRECT"
+  - "DOMAIN-SUFFIX,tbank.ru,DIRECT"
+  - "DOMAIN-SUFFIX,tinkoff.ru,DIRECT"
+  - "DOMAIN-SUFFIX,vtb.ru,DIRECT"
+  - "DOMAIN-SUFFIX,alfabank.ru,DIRECT"
+
+  # Explicit service dependencies and user overrides
+  - "RULE-SET,force-vpn,VPN"
   - "DOMAIN,cdn.openaimerge.com,VPN"
   - "DOMAIN,ct.sendgrid.net,VPN"
   - "DOMAIN,humb.apple.com,VPN"
@@ -505,16 +450,6 @@ rules:
   - "DOMAIN,o207216.ingest.sentry.io,VPN"
   - "DOMAIN,o33249.ingest.sentry.io,VPN"
   - "DOMAIN,rum.browser-intake-datadoghq.com,VPN"
-  - "DOMAIN-KEYWORD,openai,VPN"
-  - "DOMAIN-KEYWORD,chatgpt,VPN"
-  - "DOMAIN-KEYWORD,oaistatic,VPN"
-  - "DOMAIN-KEYWORD,oaistatsig,VPN"
-  - "DOMAIN-KEYWORD,oaiusercontent,VPN"
-  - "DOMAIN-KEYWORD,crixet,VPN"
-  - "DOMAIN-KEYWORD,astral,VPN"
-  - "DOMAIN-KEYWORD,intercom,VPN"
-  - "DOMAIN-KEYWORD,workos,VPN"
-  - "DOMAIN-KEYWORD,webrat,VPN"
   - "DOMAIN,openai.com.cdn.cloudflare.net,VPN"
   - "DOMAIN,openaiapi-site.azureedge.net,VPN"
   - "DOMAIN,openaiassets.blob.core.windows.net,VPN"
@@ -564,62 +499,67 @@ rules:
   - "DOMAIN,spotify.com.edgesuite.net,VPN"
   - "DOMAIN,spotify.map.fastly.net,VPN"
   - "DOMAIN,spotify.map.fastlylb.net,VPN"
-  - "DST-PORT,22005,DIRECT"
-  - "RULE-SET,geoip-private,DIRECT,no-resolve"
-  - "RULE-SET,geosite-private,DIRECT"
-  - "RULE-SET,push-direct,DIRECT"
-  - "PROCESS-NAME-REGEX,(?i).*tailscale.*,DIRECT"
-  - "PROCESS-NAME-REGEX,(?i).*wireguard.*,DIRECT"
-  - "PROCESS-NAME-REGEX,(?i).*anydesk.*,DIRECT"
-  - "PROCESS-NAME-REGEX,(?i).*rustdesk.*,DIRECT"
-  - "PROCESS-NAME-REGEX,(?i).*bsglauncher.*,DIRECT"
-  - "PROCESS-NAME-REGEX,(?i).*escapefromtarkov.*,DIRECT"
-  - "DOMAIN-KEYWORD,escapefromtarkov,DIRECT"
-  - "DOMAIN-KEYWORD,battlestategames,DIRECT"
-  - "DOMAIN-KEYWORD,spiritx,VPN"
-  - "DOMAIN-KEYWORD,interium,VPN"
-  - "DOMAIN-KEYWORD,impresa,VPN"
-  - "DOMAIN-KEYWORD,neverlose,VPN"
-  - "DOMAIN-KEYWORD,gitverse,VPN"
-  - "DOMAIN-KEYWORD,project446,VPN"
-  - "DOMAIN-KEYWORD,Spotify,VPN"
-  - "DOMAIN-KEYWORD,remote,VPN"
-  - "DOMAIN-KEYWORD,pingmap,VPN"
+
+  # Block advertising in routing so explicit dependencies can take precedence
+  - "RULE-SET,ads_all,REJECT"
+  - "RULE-SET,oisd_big,REJECT"
+
+  # YouTube: prefer TCP only for this service
+  - "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,youtube)),REJECT"
+  - "RULE-SET,youtube,YouTube"
+  - "AND,((NETWORK,udp),(RULE-SET,youtube)),REJECT"
+
+  # Discord and Telegram keep their own exits, including UDP
+  - "PROCESS-NAME-REGEX,(?i)^(discord(ptb|canary|development)?|vesktop)([.]exe)?$,Discord"
+  - "AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^(discord(ptb|canary|development)?|vesktop)([.]exe)?$)),REJECT"
+  - "DOMAIN-SUFFIX,discord.com,Discord"
+  - "AND,((NETWORK,udp),(DOMAIN-SUFFIX,discord.com)),REJECT"
+  - "DOMAIN-SUFFIX,discord.gg,Discord"
+  - "AND,((NETWORK,udp),(DOMAIN-SUFFIX,discord.gg)),REJECT"
+  - "DOMAIN-SUFFIX,discord.media,Discord"
+  - "AND,((NETWORK,udp),(DOMAIN-SUFFIX,discord.media)),REJECT"
+  - "DOMAIN-SUFFIX,discordapp.com,Discord"
+  - "AND,((NETWORK,udp),(DOMAIN-SUFFIX,discordapp.com)),REJECT"
+  - "DOMAIN-SUFFIX,discordapp.net,Discord"
+  - "AND,((NETWORK,udp),(DOMAIN-SUFFIX,discordapp.net)),REJECT"
+  - "DOMAIN-SUFFIX,discordcdn.com,Discord"
+  - "AND,((NETWORK,udp),(DOMAIN-SUFFIX,discordcdn.com)),REJECT"
+  - "RULE-SET,itdog-discord-domains,Discord"
+  - "AND,((NETWORK,udp),(RULE-SET,itdog-discord-domains)),REJECT"
+  - "AND,((NETWORK,udp),(DST-PORT,19294-19344),(RULE-SET,discord-voiceips,no-resolve)),Discord"
+  - "AND,((NETWORK,udp),(DST-PORT,19294-19344),(RULE-SET,discord-voiceips,no-resolve)),REJECT"
+  - "AND,((NETWORK,udp),(DST-PORT,50000-65535),(RULE-SET,discord-voiceips,no-resolve)),Discord"
+  - "AND,((NETWORK,udp),(DST-PORT,50000-65535),(RULE-SET,discord-voiceips,no-resolve)),REJECT"
+  - "RULE-SET,itdog-discord-ipcidr,Discord,no-resolve"
+  - "AND,((NETWORK,udp),(RULE-SET,itdog-discord-ipcidr,no-resolve)),REJECT"
+  - "PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$,Telegram"
+  - "AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$)),REJECT"
+  - "RULE-SET,telegram-domains,Telegram"
+  - "AND,((NETWORK,udp),(RULE-SET,telegram-domains)),REJECT"
+  - "RULE-SET,telegram-ips,Telegram,no-resolve"
+  - "AND,((NETWORK,udp),(RULE-SET,telegram-ips,no-resolve)),REJECT"
+
+  # Other services routed through the selected VPN
+  - "RULE-SET,ai,VPN"
+  - "RULE-SET,tiktok-domains,VPN"
+  - "RULE-SET,twitch-domains,VPN"
+  - "RULE-SET,ip-check,VPN"
+
+  # Games, P2P, remote access and local apps
+  - "PROCESS-NAME,deadlock.exe,DIRECT"
+  - "PROCESS-NAME,project8.exe,DIRECT"
+  - "PROCESS-NAME-REGEX,(?i)^(tailscale|tailscaled|wireguard|anydesk|rustdesk|bsglauncher|escapefromtarkov|qbittorrent|utorrent|bittorrent|transmission(-qt|-gtk|-daemon)?|deluge(d)?)([.]exe)?$,DIRECT"
   - "RULE-SET,games-direct,DIRECT"
   - "RULE-SET,torrent-clients,DIRECT"
   - "RULE-SET,torrent-trackers,DIRECT"
-  - "PROCESS-NAME-REGEX,(?i).*torrent.*,DIRECT"
-  - "RULE-SET,ads_all,REJECT"
-  - "RULE-SET,oisd_big,REJECT"
-  - "RULE-SET,quic_block,REJECT"
-  - "RULE-SET,ip-check,VPN"
-  - "RULE-SET,telegram-ips,Telegram"
-  - "RULE-SET,telegram-domains,Telegram"
-  - "PROCESS-NAME-REGEX,(?i).*telegram.*,Telegram"
-  - "PROCESS-NAME-REGEX,(?i).*ayugram.*,Telegram"
-  - "PROCESS-NAME-REGEX,(?i)discord.*,Discord"
-  - "PROCESS-NAME-REGEX,(?i).*vesktop.*,Discord"
-  - "RULE-SET,itdog-discord-domains,Discord"
-  - "RULE-SET,itdog-discord-ipcidr,Discord"
-  - "DOMAIN-SUFFIX,discord.com,Discord"
-  - "DOMAIN-SUFFIX,discord.gg,Discord"
-  - "DOMAIN-SUFFIX,discord.media,Discord"
-  - "DOMAIN-SUFFIX,discordapp.com,Discord"
-  - "DOMAIN-SUFFIX,discordapp.net,Discord"
-  - "DOMAIN-SUFFIX,discordcdn.com,Discord"
-  - "AND,((RULE-SET,discord-voiceips),(NETWORK,udp),(DST-PORT,19294-19344)),Discord"
-  - "AND,((RULE-SET,discord-voiceips),(NETWORK,udp),(DST-PORT,50000-65535)),Discord"
+  - "RULE-SET,ru-apps,DIRECT"
+
+  # Known blocked domains take precedence over regional defaults
   - "RULE-SET,ru-bundle,VPN"
   - "RULE-SET,refilter_domains,VPN"
   - "RULE-SET,category-ban-ru,VPN"
-  - "RULE-SET,youtube,YouTube"
-  - "RULE-SET,itdog-cloudflare-domains,VPN"
-  - "RULE-SET,itdog-cloudflare-ipcidr,VPN"
-  - "RULE-SET,cloudflare-ips,VPN"
-  - "RULE-SET,hetzner-domains,VPN"
-  - "RULE-SET,hetzner-ipcidr,VPN"
-  - "IP-CIDR,8.6.112.0/24,VPN"
-  - "IP-CIDR,8.47.69.0/24,VPN"
+
+  # Regional services use the direct exit before shared infrastructure rules
   - "DOMAIN-SUFFIX,ru,DIRECT"
   - "DOMAIN-SUFFIX,su,DIRECT"
   - "DOMAIN-SUFFIX,xn--p1ai,DIRECT"
@@ -632,16 +572,6 @@ rules:
   - "DOMAIN-SUFFIX,moscow,DIRECT"
   - "DOMAIN-SUFFIX,tatar,DIRECT"
   - "DOMAIN-SUFFIX,yandex,DIRECT"
-  - "DOMAIN-KEYWORD,yandex,DIRECT"
-  - "DOMAIN-KEYWORD,yastat,DIRECT"
-  - "DOMAIN-KEYWORD,sberbank,DIRECT"
-  - "DOMAIN-KEYWORD,gosuslugi,DIRECT"
-  - "DOMAIN-KEYWORD,kaspersky,DIRECT"
-  - "DOMAIN-KEYWORD,wildberries,DIRECT"
-  - "DOMAIN-KEYWORD,avito,DIRECT"
-  - "DOMAIN-KEYWORD,tinkoff,DIRECT"
-  - "DOMAIN-KEYWORD,vkontakte,DIRECT"
-  - "DOMAIN-KEYWORD,odnoklassniki,DIRECT"
   - "DOMAIN-SUFFIX,2gis.com,DIRECT"
   - "DOMAIN-SUFFIX,avito.st,DIRECT"
   - "DOMAIN-SUFFIX,boosty.to,DIRECT"
@@ -680,18 +610,54 @@ rules:
   - "DOMAIN-SUFFIX,vkuser.net,DIRECT"
   - "DOMAIN-SUFFIX,wbstatic.net,DIRECT"
   - "DOMAIN-SUFFIX,whoosh.bike,DIRECT"
-  - "DOMAIN-SUFFIX,avito.ru,DIRECT"
   - "DOMAIN-SUFFIX,ya.cc,DIRECT"
   - "DOMAIN-SUFFIX,by,DIRECT"
   - "RULE-SET,geosite-ru,DIRECT"
   - "RULE-SET,geosite-ru-davoyan,DIRECT"
-  - "RULE-SET,ru-apps,DIRECT"
-  - "RULE-SET,refilter_ipsum,VPN"
+
+  # Legacy address overrides for IP-only flows; confirm assignments before removing
+  - "IP-CIDR,185.103.100.240/32,DIRECT,no-resolve"
+  - "IP-CIDR,57.131.202.247/32,DIRECT,no-resolve"
+  - "IP-CIDR,168.235.125.182/32,DIRECT,no-resolve"
+  - "IP-CIDR,168.235.73.216/32,DIRECT,no-resolve"
+  - "IP-CIDR,107.191.102.107/32,DIRECT,no-resolve"
+  - "IP-CIDR,107.161.24.117/32,DIRECT,no-resolve"
+  - "IP-CIDR,168.235.65.179/32,DIRECT,no-resolve"
+
+  # Shared infrastructure and blocked IPs only use addresses already known to Mihomo
+  - "RULE-SET,refilter_ipsum,VPN,no-resolve"
+  - "RULE-SET,itdog-cloudflare-domains,VPN"
+  - "RULE-SET,hetzner-domains,VPN"
+  - "RULE-SET,itdog-cloudflare-ipcidr,VPN,no-resolve"
+  - "RULE-SET,cloudflare-ips,VPN,no-resolve"
+  - "RULE-SET,hetzner-ipcidr,VPN,no-resolve"
+  - "IP-CIDR,162.159.140.0/24,VPN,no-resolve"
+  - "IP-CIDR,172.64.150.0/24,VPN,no-resolve"
+  - "IP-CIDR,172.64.152.0/24,VPN,no-resolve"
+  - "IP-CIDR,172.64.153.0/24,VPN,no-resolve"
+  - "IP-CIDR,172.64.154.0/24,VPN,no-resolve"
+  - "IP-CIDR,172.64.155.0/24,VPN,no-resolve"
+  - "IP-CIDR,172.64.146.15/32,VPN,no-resolve"
+  - "IP-CIDR,172.64.148.171/32,VPN,no-resolve"
+  - "IP-CIDR,104.18.32.0/24,VPN,no-resolve"
+  - "IP-CIDR,104.18.33.0/24,VPN,no-resolve"
+  - "IP-CIDR,104.18.35.28/32,VPN,no-resolve"
+  - "IP-CIDR,104.18.37.0/24,VPN,no-resolve"
+  - "IP-CIDR,104.18.39.85/32,VPN,no-resolve"
+  - "IP-CIDR,104.18.41.241/32,VPN,no-resolve"
+  - "IP-CIDR,172.66.0.243/32,VPN,no-resolve"
+  - "IP-CIDR,188.114.98.0/24,VPN,no-resolve"
+  - "IP-CIDR,188.114.99.0/24,VPN,no-resolve"
+  - "IP-CIDR,64.239.123.129/32,VPN,no-resolve"
+  - "IP-CIDR,64.239.109.129/32,VPN,no-resolve"
+  - "IP-CIDR,150.171.110.121/32,VPN,no-resolve"
+  - "IP-CIDR,3.248.123.157/32,VPN,no-resolve"
+  - "IP-CIDR,76.76.21.241/32,VPN,no-resolve"
+  - "IP-CIDR,20.118.112.99/32,VPN,no-resolve"
+  - "IP-CIDR,8.6.112.0/24,VPN,no-resolve"
+  - "IP-CIDR,8.47.69.0/24,VPN,no-resolve"
   - "RULE-SET,geoip-ru,DIRECT,no-resolve"
-  - "RULE-SET,my-proxy,VPN"
-  - "RULE-SET,media-proxy,VPN"
-  - "RULE-SET,tiktok-domains,VPN"
-  - "OR,((DOMAIN-SUFFIX,ads.twitch.tv),(DOMAIN-SUFFIX,playlist.ttvnw.net)),DIRECT"
-  - "RULE-SET,twitch-domains,VPN"
-  - "RULE-SET,ai,VPN"
-  - "MATCH,DIRECT"
+
+  # Unmatched traffic uses the independent FINAL selector
+  - "MATCH,FINAL"
+  - "MATCH,REJECT"

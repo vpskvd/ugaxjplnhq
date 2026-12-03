@@ -168,18 +168,57 @@ def fetch_clash_proxies(sub_id: str) -> tuple[list[dict], dict[str, str]]:
             val = resp.headers.get(h)
             if val:
                 pass_headers[h] = val
-    parsed = yaml.safe_load(raw) or {}
-    proxies = parsed.get("proxies") or []
-    for p in proxies:
-        if not isinstance(p, dict):
-            continue
-        p.setdefault("udp", True)
-        if p.get("type") == "vless":
-            if isinstance(p.get("reality-opts"), dict):
-                p["reality-opts"]["support-x25519mlkem768"] = True
-            if p.get("network", "tcp") == "tcp":
-                p.setdefault("packet-encoding", "xudp")
+    proxies = validate_clash_proxies(yaml.safe_load(raw))
     return proxies, pass_headers
+
+
+def validate_clash_proxies(parsed: object) -> list[dict]:
+    proxies = parsed.get("proxies") if isinstance(parsed, dict) else None
+    if not isinstance(proxies, list) or not proxies:
+        raise ValueError("Clash subscription contains no nodes")
+    reserved = {"vpn", "youtube", "discord", "telegram", "final", "direct",
+                "reject", "reject-drop", "pass", "compatible", "global"}
+    seen = set()
+    for proxy in proxies:
+        if not isinstance(proxy, dict):
+            raise ValueError("Invalid Clash node")
+        name, kind = proxy.get("name"), proxy.get("type")
+        if not isinstance(name, str) or not name.strip() or "${" in name:
+            raise ValueError("Invalid Clash node name")
+        key = name.casefold()
+        if key in seen or key in reserved:
+            raise ValueError("Duplicate or reserved Clash node name")
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError("Clash node type is missing")
+        if "udp" in proxy and not isinstance(proxy["udp"], bool):
+            raise ValueError("Invalid Clash UDP setting")
+        seen.add(key)
+        if kind == "vless":
+            if isinstance(proxy.get("reality-opts"), dict):
+                proxy["reality-opts"]["support-x25519mlkem768"] = True
+            if proxy.get("network", "tcp") == "tcp":
+                proxy.setdefault("packet-encoding", "xudp")
+    return proxies
+
+
+def render_clash_profile(template: str, proxies: list[dict], sub_id: str) -> str:
+    names = yaml.safe_dump(
+        [proxy["name"] for proxy in proxies], default_style='"', allow_unicode=True
+    ).rstrip()
+    values = {
+        "${PROXIES_BLOCK}": yaml.safe_dump(
+            {"proxies": proxies}, allow_unicode=True, sort_keys=False
+        ).rstrip(),
+        "${PROXY_NAMES_BLOCK}": "\n".join("      " + line for line in names.split("\n")),
+        "${SUB_ID}": sub_id,
+    }
+    for key, count in (("${PROXIES_BLOCK}", 1), ("${PROXY_NAMES_BLOCK}", 4)):
+        if template.count(key) != count:
+            raise ValueError("Invalid Clash template placeholders")
+    if set(re.findall(r"\$\{[^{}]+\}", template)) - values.keys():
+        raise ValueError("Unknown Clash template placeholder")
+    return re.sub(r"\$\{[^{}]+\}", lambda match: values[match.group()], template)
+
 
 # ── HTTP handler ───────────────────────────────────────────────────────────────
 
@@ -259,14 +298,8 @@ class Handler(BaseHTTPRequestHandler):
             sub_id = params.get("sub_id", [""])[0].strip()
             try:
                 proxies, pass_headers = fetch_clash_proxies(sub_id)
-                proxies_yaml = yaml.safe_dump({"proxies": proxies}, allow_unicode=True, sort_keys=False).rstrip()
-                names_lines = ["      - " + yaml.safe_dump(p["name"], allow_unicode=True).rstrip("\n... ") for p in proxies if isinstance(p, dict) and "name" in p]
-                names_block = "\n".join(names_lines)
                 with open(tpl_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-                content = content.replace("${PROXIES_BLOCK}", proxies_yaml)
-                content = content.replace("${PROXY_NAMES_BLOCK}", names_block)
-                content = content.replace("${SUB_ID}", sub_id)
+                    content = render_clash_profile(f.read(), proxies, sub_id)
                 payload = content.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/yaml; charset=utf-8")
@@ -278,7 +311,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(payload)
             except Exception as exc:
-                log.error("clash template error: %s", exc)
+                log.error("clash template error: %s", type(exc).__name__)
                 self._send_json(500, {"error": "internal error"})
             return
 

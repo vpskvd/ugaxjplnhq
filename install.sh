@@ -12,7 +12,7 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-v1.2.5}"
+GITHUB_REF="${GITHUB_REF:-main}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
@@ -29,8 +29,8 @@ XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df6052
 
 # Pinned SHA-256 checksums for installer assets
 declare -A ASSET_SHA256=(
-    ["assets/clash/clash.yaml"]="d76c40851ca71933eba98a3f72bb682af2c449e8e94bb16148c9ecf9dfcab1da"
-    ["assets/diagnostics/mtr-backend.py"]="048107509ec41f207dd4a6eeaed0e42320aa1504fc9c20140b41fcd16c491d5e"
+    ["assets/clash/clash.yaml"]="d5a9e271639d82fa855304c178ea2e4057d2f717eaf85edfda7315cd4a2c697a"
+    ["assets/diagnostics/mtr-backend.py"]="2704825e161edbd2ca4114483a2266ee45c180a566970c28fcc324ea0ae22afc"
     ["assets/diagnostics/index.html"]="81c23969052ce49d5a219a8d39fdb4ae8a30596048f959500ca2a85aec4c22f2"
     ["assets/diagnostics/librespeed/speedtest.js"]="547fe95eac9c25c1894a479c7189fff4ea3150d42108abb357644a665e4640c2"
     ["assets/diagnostics/librespeed/speedtest_worker.js"]="1474191964a47cda84011070415a1a622f8d139a17a3ed8af7d22adfa8473b34"
@@ -320,7 +320,7 @@ stage_downloads() {
     mkdir -p "${STAGE_DIR}/assets/clash" "${STAGE_DIR}/assets/diagnostics/librespeed" "${STAGE_DIR}/assets/json"
     for rel in "${!ASSET_SHA256[@]}"; do
         curl -fsSL "${GITHUB_RAW}/${rel}" -o "${STAGE_DIR}/${rel}"
-        if [[ "$GITHUB_REF" =~ ^v1\.[12]\.[0-9]+$ ]]; then
+        if [[ "$GITHUB_REF" == main || "$GITHUB_REF" =~ ^v1\.[12]\.[0-9]+$ ]]; then
             verify_sha256 "${STAGE_DIR}/${rel}" "${ASSET_SHA256[$rel]}"
         fi
     done

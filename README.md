@@ -5,7 +5,7 @@
 ## Интерактивная установка
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.5/install.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/main/install.sh)
 ```
 
 Скрипт запросит три сабдомена (для каждого устанавливается отдельный случайный сайт-заглушка):
@@ -16,7 +16,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.5/insta
 ## Установка в одну команду с параметрами
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.5/install.sh) \
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/main/install.sh) \
   -subdomain panel.example.com \
   -reality_domain tcp.example.com \
   -xhttp_domain xhttp.example.com
@@ -27,5 +27,25 @@ bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.5/insta
 ## Удаление (удаляются только компоненты установщика, сторонние сайты Nginx сохраняются)
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.5/install.sh) -uninstall y
+bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/main/install.sh) -uninstall y
 ```
+
+
+## Подписка Clash / Mihomo
+
+Профиль из `main` проверен на Mihomo `v1.19.34`. Группы VPN, YouTube,
+Discord и Telegram выбирают узел независимо. FINAL по умолчанию направляет
+неизвестный трафик напрямую. Это профиль раздельной маршрутизации.
+Правила игр, торрентов и локальных сетей допускают прямые подключения.
+
+Списки правил загружаются напрямую по закреплённым URL. Основные DNS-запросы
+идут по DoH через VPN, для bootstrap и DIRECT используются отдельные прямые
+DoH-резолверы. Для локальных зон используется системный резолвер.
+Контроллер привязан к localhost. Если клиент даёт настроить секрет API,
+задайте свой секрет в клиенте. Для входящих соединений оставлен mixed-порт
+7890 на localhost.
+
+Для диагностики Discord проверьте в Connections фактическую цепочку для
+голосового UDP. При выборе узла без поддержки UDP трафик, совпавший с
+правилами Discord или Telegram, отклоняется. Проверка задержки узла через
+HTTP не измеряет качество голосового UDP.
