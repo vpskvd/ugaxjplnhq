@@ -1636,13 +1636,29 @@ tune_system() {
 }
 
 setup_cron() {
-    local current_cron
-    current_cron=$(crontab -l 2>/dev/null | grep -v "certbot\|x-ui\|cloudflareips" || true)
-    printf "%s\n%s\n%s\n" \
-        "$current_cron" \
-        '@daily   x-ui restart > /dev/null 2>&1 && nginx -s reload' \
-        '@monthly certbot renew --non-interactive --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx" > /dev/null 2>&1' \
-        | sed '/^$/d' | crontab -
+    local current_cron cron_error cron_line
+    local -a cron_lines
+    local old_restart_job='@daily   x-ui restart > /dev/null 2>&1 && nginx -s reload'
+    local certbot_job='@monthly certbot renew --non-interactive --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx" > /dev/null 2>&1'
+    if ! current_cron=$(LC_ALL=C crontab -l 2>&1); then
+        cron_error=$current_cron
+        if [[ "$cron_error" != "no crontab for "* ]]; then
+            msg_err "Cannot read existing root crontab: $cron_error"
+            return 1
+        fi
+        current_cron=""
+    fi
+
+    mapfile -t cron_lines < <(printf '%s' "$current_cron")
+    {
+        for cron_line in "${cron_lines[@]}"; do
+            case "$cron_line" in
+                "$old_restart_job"|"$certbot_job") continue ;;
+            esac
+            printf '%s\n' "$cron_line"
+        done
+        printf '%s\n' "$certbot_job"
+    } | crontab -
 }
 
 setup_firewall() {
