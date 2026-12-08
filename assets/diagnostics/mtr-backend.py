@@ -9,6 +9,7 @@ Never runs mtr to arbitrary hosts.
 import argparse
 import ssl
 import urllib.request
+from urllib.error import HTTPError
 import yaml
 import ipaddress
 import json
@@ -154,6 +155,10 @@ SUB_PORT = 25696
 CLASH_PATH = "543te6ebszq3wxop"
 
 
+class NoClashNodes(ValueError):
+    """The upstream subscription reached the backend without usable nodes."""
+
+
 def fetch_clash_proxies(sub_id: str) -> tuple[list[dict], dict[str, str]]:
     """Fetch fresh inline Clash proxies directly from local 3x-ui sub endpoint."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", sub_id):
@@ -175,8 +180,10 @@ def fetch_clash_proxies(sub_id: str) -> tuple[list[dict], dict[str, str]]:
 
 def validate_clash_proxies(parsed: object) -> list[dict]:
     proxies = parsed.get("proxies") if isinstance(parsed, dict) else None
-    if not isinstance(proxies, list) or not proxies:
-        raise ValueError("Clash subscription contains no nodes")
+    if proxies is None or proxies == []:
+        raise NoClashNodes("Clash subscription contains no nodes")
+    if not isinstance(proxies, list):
+        raise ValueError("Invalid Clash node list")
     reserved = {"vpn", "youtube", "discord", "telegram", "final", "direct",
                 "reject", "reject-drop", "pass", "compatible", "global"}
     seen = set()
@@ -195,6 +202,8 @@ def validate_clash_proxies(parsed: object) -> list[dict]:
             raise ValueError("Invalid Clash UDP setting")
         seen.add(key)
         if kind == "vless":
+            if proxy.get("server") in ("0.0.0.0", "::") or proxy.get("uuid") == "00000000-0000-0000-0000-000000000000":
+                raise NoClashNodes("Clash subscription contains a placeholder node")
             if isinstance(proxy.get("reality-opts"), dict):
                 proxy["reality-opts"]["support-x25519mlkem768"] = True
             if proxy.get("network", "tcp") == "tcp":
@@ -303,6 +312,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             params = parse_qs(parsed.query)
             sub_id = params.get("sub_id", [""])[0].strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", sub_id):
+                self._send_json(400, {"error": "Invalid subscription identifier"})
+                return
             try:
                 proxies, pass_headers = fetch_clash_proxies(sub_id)
                 with open(tpl_path, "r", encoding="utf-8") as f:
@@ -317,6 +329,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header(h_name, h_val)
                 self.end_headers()
                 self.wfile.write(payload)
+            except NoClashNodes:
+                self._send_json(422, {"error": "Subscription contains no usable nodes"})
+            except HTTPError as exc:
+                if exc.code in (404, 410):
+                    self._send_json(exc.code, {"error": "Subscription unavailable"})
+                else:
+                    log.error("Clash upstream returned HTTP %d", exc.code)
+                    self._send_json(502, {"error": "Subscription provider unavailable"})
             except Exception as exc:
                 log.error("clash template error: %s", type(exc).__name__)
                 self._send_json(500, {"error": "internal error"})

@@ -30,7 +30,7 @@ XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df6052
 # Pinned SHA-256 checksums for installer assets
 declare -A ASSET_SHA256=(
     ["assets/clash/clash.yaml"]="f1268944fc229d67c92e647e4f7723b10bc3a3780ba8e484934109209e2d62c8"
-    ["assets/diagnostics/mtr-backend.py"]="5cad7cae5346094a8ebe2e6099fb1969403a8420a7feffff43efb22ef3fa0d86"
+    ["assets/diagnostics/mtr-backend.py"]="a646c0a7da50a6536231102fc319b2aeb09e19ba98b0749c6a7581c7209ea97a"
     ["assets/diagnostics/index.html"]="81c23969052ce49d5a219a8d39fdb4ae8a30596048f959500ca2a85aec4c22f2"
     ["assets/diagnostics/librespeed/speedtest.js"]="547fe95eac9c25c1894a479c7189fff4ea3150d42108abb357644a665e4640c2"
     ["assets/diagnostics/librespeed/speedtest_worker.js"]="1474191964a47cda84011070415a1a622f8d139a17a3ed8af7d22adfa8473b34"
