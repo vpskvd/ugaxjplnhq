@@ -15,6 +15,7 @@ GITHUB_REPO="vpskvd/ugaxjplnhq"
 GITHUB_REF="${GITHUB_REF:-main}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
+ACME_WEBROOT="/var/www/3x-ui-acme"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
 FAKE_SITE_COUNT=50
 
@@ -333,41 +334,87 @@ stage_downloads() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# SSL CERTIFICATES (reuse valid certs; stop nginx only briefly if issuing)
+# SSL CERTIFICATES
 # ─────────────────────────────────────────────────────────────────────────────
+configure_acme_vhost() {
+    local available=/etc/nginx/sites-available/80.conf
+    local enabled=/etc/nginx/sites-enabled/80.conf
+    local saved="${STAGE_DIR}/acme-nginx"
+    install -d -m 755 "$ACME_WEBROOT"
+    mkdir -p "$saved" /etc/nginx/sites-available /etc/nginx/sites-enabled
+    [[ ! -e "$available" && ! -L "$available" ]] || cp -a "$available" "$saved/available"
+    [[ ! -e "$enabled" && ! -L "$enabled" ]] || cp -a "$enabled" "$saved/enabled"
+    cat > "$saved/80.conf" <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${domain} ${reality_domain} ${xhttp_domain};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${ACME_WEBROOT};
+        try_files \$uri =404;
+    }
+
+    location / { return 301 https://\$host\$request_uri; }
+}
+EOF
+    install -m 644 "$saved/80.conf" "$available"
+    ln -sfn "$available" "$enabled"
+    if ! nginx -t || ! systemctl reload-or-restart nginx; then
+        rm -f "$available" "$enabled"
+        [[ ! -e "$saved/available" && ! -L "$saved/available" ]] || cp -a "$saved/available" "$available"
+        [[ ! -e "$saved/enabled" && ! -L "$saved/enabled" ]] || cp -a "$saved/enabled" "$enabled"
+        msg_err "Failed to activate the Nginx ACME endpoint. Restored its previous configuration."
+        return 1
+    fi
+}
+
 get_ssl_certs() {
-    local d need_issue="n"
+    local d
     for d in "$domain" "$reality_domain" "$xhttp_domain"; do
-        if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" || ! -f "/etc/letsencrypt/live/${d}/privkey.pem" ]]; then
-            need_issue="y"
-        elif ! openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/${d}/fullchain.pem" >/dev/null 2>&1; then
-            need_issue="y"
+        if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" || ! -f "/etc/letsencrypt/live/${d}/privkey.pem" ]] \
+           || ! openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/${d}/fullchain.pem" >/dev/null 2>&1; then
+            certbot certonly --webroot -w "$ACME_WEBROOT" --non-interactive --agree-tos \
+                --register-unsafely-without-email --cert-name "$d" -d "$d"
         fi
     done
-
-    if [[ "$need_issue" == "y" ]]; then
-        local nginx_was_active="n"
-        systemctl is-active --quiet nginx && nginx_was_active="y"
-        [[ "$nginx_was_active" == "y" ]] && systemctl stop nginx
-
-        for d in "$domain" "$reality_domain" "$xhttp_domain"; do
-            if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" ]] \
-               || ! openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/${d}/fullchain.pem" >/dev/null 2>&1; then
-                if ! certbot certonly --standalone --non-interactive --agree-tos \
-                        --register-unsafely-without-email -d "$d"; then
-                    [[ "$nginx_was_active" == "y" ]] && systemctl start nginx || true
-                    msg_err "SSL certificate generation failed for ${d}"
-                    exit 1
-                fi
-            fi
-        done
-        [[ "$nginx_was_active" == "y" ]] && systemctl start nginx || true
-    fi
 
     mkdir -p "/root/cert/${domain}"
     chmod 755 /root/cert "/root/cert/${domain}"
     ln -sf "/etc/letsencrypt/live/${domain}/fullchain.pem" "/root/cert/${domain}/fullchain.pem"
     ln -sf "/etc/letsencrypt/live/${domain}/privkey.pem"   "/root/cert/${domain}/privkey.pem"
+}
+
+configure_cert_renewal() {
+    local d conf certbot_version
+    certbot_version=$(certbot --version 2>&1)
+    certbot_version=${certbot_version#certbot }
+    for d in "$domain" "$reality_domain" "$xhttp_domain"; do
+        conf="/etc/letsencrypt/renewal/${d}.conf"
+        if grep -qx 'authenticator = webroot' "$conf" \
+            && grep -qxF -e "webroot_path = ${ACME_WEBROOT}" -e "webroot_path = ${ACME_WEBROOT}," "$conf"; then
+            continue
+        fi
+        if dpkg --compare-versions "$certbot_version" ge 2.3.0; then
+            certbot reconfigure --non-interactive --cert-name "$d" --webroot -w "$ACME_WEBROOT"
+        else
+            # Debian 12 ships Certbot 2.1, which persists changes only on a real renewal.
+            certbot renew --non-interactive --cert-name "$d" --webroot -w "$ACME_WEBROOT" --dry-run
+            certbot renew --non-interactive --cert-name "$d" --webroot -w "$ACME_WEBROOT" --force-renewal
+        fi
+    done
+    install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+    cat > "${STAGE_DIR}/reload-3x-ui-nginx" <<EOF
+#!/bin/bash
+[[ -n "\${RENEWED_LINEAGE:-}" ]] || exit 0
+conf="/etc/letsencrypt/renewal/\${RENEWED_LINEAGE##*/}.conf"
+grep -qxF -e 'webroot_path = ${ACME_WEBROOT}' -e 'webroot_path = ${ACME_WEBROOT},' "\$conf" || exit 0
+systemctl reload nginx
+EOF
+    install -m 755 "${STAGE_DIR}/reload-3x-ui-nginx" /etc/letsencrypt/renewal-hooks/deploy/
+    nginx -t
+    systemctl reload nginx
+    systemctl enable --now certbot.timer
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1099,14 +1146,6 @@ EOF
     grep -Eq '^[[:space:]]*multi_accept on;' /etc/nginx/nginx.conf \
         || sed -i '/worker_connections 4096;/a\\tmulti_accept on;' /etc/nginx/nginx.conf
 
-    cat > /etc/nginx/sites-available/80.conf <<EOF
-server {
-    listen 80;
-    server_name ${domain} ${reality_domain} ${xhttp_domain};
-    return 301 https://\$host\$request_uri;
-}
-EOF
-
     cat > /etc/nginx/snippets/includes.conf <<EOF
     location /${sub_path}/ {
         if (\$hack = 1) { return 404; }
@@ -1425,8 +1464,8 @@ EOF
         "/var/www/site-tcp/index.html" \
         "/var/www/site-xhttp/index.html" > "$MANIFEST_FILE"
 
-    systemctl restart nginx
-    msg_ok "Nginx configured and started."
+    systemctl reload nginx
+    msg_ok "Nginx configuration loaded."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1582,7 +1621,6 @@ setup_cron() {
             esac
             printf '%s\n' "$cron_line"
         done
-        printf '%s\n' "$certbot_job"
     } | crontab -
 }
 
@@ -1727,8 +1765,10 @@ main() {
         get_server_ip
         load_existing_state_for_update
         stage_downloads
-        get_ssl_certs
         backup_existing_state
+        setup_firewall
+        configure_acme_vhost
+        get_ssl_certs
         update_panel_preserve_db
         update_xui_db_preserve_clients
     else
@@ -1750,8 +1790,10 @@ main() {
         diag_token=$(gen_random_string 16)
 
         stage_downloads
-        get_ssl_certs
         backup_existing_state
+        setup_firewall
+        configure_acme_vhost
+        get_ssl_certs
         install_panel
         configure_xui_db
     fi
@@ -1761,8 +1803,8 @@ main() {
     install_fake_site
     install_diagnostics
     tune_system
+    configure_cert_renewal
     setup_cron
-    setup_firewall
 
     systemctl start x-ui
     sleep 2
