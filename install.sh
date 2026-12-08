@@ -419,17 +419,27 @@ if not domain:
 reality_domain = os.environ["XUI_REAL_IN"].strip()
 xhttp_domain = os.environ["XUI_XHTTP_IN"].strip()
 
-for port, proto, stream_s in cur.execute("SELECT port, protocol, stream_settings FROM inbounds").fetchall():
-    try:
-        st = json.loads(stream_s or "{}")
-    except Exception:
-        continue
-    if st.get("security") == "reality":
-        snis = st.get("realitySettings", {}).get("serverNames") or []
-        if st.get("network") == "tcp" and not reality_domain and snis:
-            reality_domain = snis[0]
-        elif st.get("network") == "xhttp" and not xhttp_domain and snis:
-            xhttp_domain = snis[0]
+streams = {}
+for port, proto, enabled, stream_s in cur.execute(
+    "SELECT port, protocol, enable, stream_settings FROM inbounds WHERE port IN (8443, 8444)"
+):
+    st = json.loads(stream_s or "{}")
+    networks = ("tcp", "raw") if port == 8443 else ("xhttp",)
+    if port in streams or proto != "vless" or st.get("network") not in networks or st.get("security") != "reality":
+        raise SystemExit(f"Cannot update: unexpected inbound on reserved port {port}")
+    if not enabled:
+        raise SystemExit(f"Cannot update: required inbound on port {port} is disabled")
+    streams[port] = st
+if 8443 not in streams:
+    raise SystemExit("Cannot update: TCP REALITY inbound on port 8443 is missing")
+
+tcp_snis = streams[8443].get("realitySettings", {}).get("serverNames") or []
+xhttp = streams.get(8444, {})
+xhttp_snis = xhttp.get("realitySettings", {}).get("serverNames") or []
+if not reality_domain and tcp_snis:
+    reality_domain = tcp_snis[0]
+if not xhttp_domain and xhttp_snis:
+    xhttp_domain = xhttp_snis[0]
 
 panel_port = settings.get("webPort", "").strip()
 panel_path = settings.get("webBasePath", "").strip("/")
@@ -443,15 +453,7 @@ if not clash_path:
 def rand10():
     return ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
 
-xhttp_path = ""
-for _, stream_s in cur.execute("SELECT id, stream_settings FROM inbounds").fetchall():
-    try:
-        st = json.loads(stream_s or "{}")
-    except Exception:
-        continue
-    if st.get("network") == "xhttp" and st.get("security") == "reality":
-        xhttp_path = st.get("xhttpSettings", {}).get("path", "").strip("/")
-        break
+xhttp_path = xhttp.get("xhttpSettings", {}).get("path", "").strip("/")
 if not xhttp_path:
     xhttp_path = rand10()
 
@@ -626,9 +628,27 @@ for k, v in {
 }.items():
     set_setting(k, v)
 
-# Collect existing clients to attach to any newly created/converted inbounds
+managed = {}
+for row_id, port, proto, stream_s in cur.execute(
+    "SELECT id, port, protocol, stream_settings FROM inbounds WHERE port IN (8443, 8444)"
+):
+    st = json.loads(stream_s or "{}")
+    networks = ("tcp", "raw") if port == 8443 else ("xhttp",)
+    if port in managed or proto != "vless" or st.get("network") not in networks or st.get("security") != "reality":
+        raise SystemExit(f"Cannot update: unexpected inbound on reserved port {port}")
+    managed[port] = row_id
+if 8443 not in managed:
+    raise SystemExit("Cannot update: TCP REALITY inbound on port 8443 is missing")
+id_tcp, id_xhttp = managed[8443], managed.get(8444)
+
+# Only clients of the managed TCP inbound may be copied to a new XHTTP inbound.
 now_ms = int(time.time() * 1000)
-clients_rows = cur.execute("SELECT id, email, sub_id, uuid, password, auth, limit_ip, total_gb, expiry_time, enable, tg_id, reset, reset_day, reset_weekday, reset_max, traffic_reset, traffic_reset_day, created_at FROM clients").fetchall()
+clients_rows = cur.execute(
+    """SELECT id, email, sub_id, uuid, password, auth, limit_ip, total_gb, expiry_time, enable,
+              tg_id, reset, reset_day, reset_weekday, reset_max, traffic_reset, traffic_reset_day, created_at
+       FROM clients WHERE id IN (SELECT client_id FROM client_inbounds WHERE inbound_id=?)""",
+    (id_tcp,),
+).fetchall()
 client_objs = []
 for r in clients_rows:
     cid, email, sub_id, uuid, pwd, auth, limit_ip, total_gb, exp, enable, tg_id, reset, rday, rwk, rmax, trst, tday, c_at = r
@@ -669,70 +689,31 @@ def upsert_host(inb_id, h_rem, addr, port, sec, fp, alpn):
     else:
         cur.execute("INSERT INTO hosts (inbound_id, sort_order, remark, address, port, security, fingerprint, alpn) VALUES (?, 0, ?, ?, ?, ?, ?, ?)", (inb_id, h_rem, addr, port, sec, fp, alpn))
 
-# 1. Remove obsolete WS and Trojan gRPC inbounds
-for del_id, in cur.execute("SELECT id FROM inbounds WHERE protocol='trojan' OR stream_settings LIKE '%\"network\":\"ws\"%'").fetchall():
-    cur.execute("DELETE FROM client_traffics WHERE inbound_id=?", (del_id,))
-    cur.execute("DELETE FROM client_inbounds WHERE inbound_id=?", (del_id,))
-    cur.execute("DELETE FROM hosts WHERE inbound_id=?", (del_id,))
-    cur.execute("DELETE FROM inbounds WHERE id=?", (del_id,))
-
-# 2. Preserve TCP Reality (port 8443), only ensure remark + host
-id_tcp = None
-id_xhttp = None
-for row_id, port, proto, stream_s in cur.execute("SELECT id, port, protocol, stream_settings FROM inbounds").fetchall():
-    st = json.loads(stream_s or "{}")
-    if proto == "vless" and st.get("network") == "tcp" and st.get("security") == "reality":
-        id_tcp = row_id
-    elif proto == "vless" and st.get("network") == "xhttp":
-        id_xhttp = row_id
-
 sniff_on = {"enabled": True, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
 
-if id_tcp is not None:
-    tcp_st = json.loads(cur.execute("SELECT settings FROM inbounds WHERE id=?", (id_tcp,)).fetchone()[0])
-    tcp_changed = False
-    for c in tcp_st.get("clients", []):
-        if not c.get("flow"):
-            c["flow"] = "xtls-rprx-vision"
-            tcp_changed = True
-    if tcp_changed:
-        cur.execute("UPDATE inbounds SET settings=? WHERE id=?", (json.dumps(tcp_st, indent=2), id_tcp))
-    cur.execute("UPDATE client_inbounds SET flow_override='xtls-rprx-vision' WHERE inbound_id=? AND (flow_override IS NULL OR flow_override='')", (id_tcp,))
-    cur.execute("UPDATE inbounds SET remark=?, enable=1, sniffing=? WHERE id=?", (f"{emoji_flag} {country_name}-1", json.dumps(sniff_on, separators=(',', ':')), id_tcp))
-    upsert_host(id_tcp, "tcp-reality", reality_domain, 443, "same", "firefox", "[]")
+tcp_st = json.loads(cur.execute("SELECT settings FROM inbounds WHERE id=?", (id_tcp,)).fetchone()[0])
+tcp_changed = False
+for c in tcp_st.get("clients", []):
+    if not c.get("flow"):
+        c["flow"] = "xtls-rprx-vision"
+        tcp_changed = True
+if tcp_changed:
+    cur.execute("UPDATE inbounds SET settings=? WHERE id=?", (json.dumps(tcp_st, indent=2), id_tcp))
+cur.execute("UPDATE client_inbounds SET flow_override='xtls-rprx-vision' WHERE inbound_id=? AND (flow_override IS NULL OR flow_override='')", (id_tcp,))
+cur.execute("UPDATE inbounds SET remark=?, enable=1, listen='127.0.0.1', sniffing=? WHERE id=?", (f"{emoji_flag} {country_name}-1", json.dumps(sniff_on, separators=(',', ':')), id_tcp))
+upsert_host(id_tcp, "tcp-reality", reality_domain, 443, "same", "firefox", "[]")
 
-# 3. Convert or create XHTTP Reality (-2)
+# Update or create the managed XHTTP REALITY inbound.
 if id_xhttp is not None:
     old_st = json.loads(cur.execute("SELECT stream_settings FROM inbounds WHERE id=?", (id_xhttp,)).fetchone()[0])
-    if old_st.get("security") == "reality":
-        # Already XHTTP Reality: preserve keys, just update domain/mode/remark
-        old_st.setdefault("realitySettings", {})["target"] = "127.0.0.1:9444"
-        old_st["realitySettings"]["serverNames"] = [xhttp_domain]
-        old_st.setdefault("xhttpSettings", {})["host"] = xhttp_domain
-        old_st["xhttpSettings"]["mode"] = "auto"
-        old_st["xhttpSettings"]["xPaddingBytes"] = "100-200"
-        old_st["sockopt"] = {"acceptProxyProtocol": True}
-        new_xhttp_st = old_st
-    else:
-        new_xhttp_st = {
-            "network": "xhttp", "security": "reality",
-            "realitySettings": {
-                "show": False, "xver": 0, "target": "127.0.0.1:9444",
-                "serverNames": [xhttp_domain], "privateKey": priv_xhttp,
-                "minClient": "", "maxClient": "", "maxTimediff": 0,
-                "shortIds": short_ids_xhttp,
-                "settings": {"publicKey": pub_xhttp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
-            },
-            "xhttpSettings": {
-                "path": f"/{xhttp_path}", "host": xhttp_domain, "headers": {},
-                "scMaxBufferedPosts": 30, "scMaxEachPostBytes": "1000000",
-                "noSSEHeader": False, "xPaddingBytes": "100-200", "mode": "auto"
-            },
-            "sockopt": {"acceptProxyProtocol": True}
-        }
+    reality = old_st.setdefault("realitySettings", {})
+    reality["target"] = "127.0.0.1:9444"
+    reality["serverNames"] = [xhttp_domain]
+    old_st.setdefault("xhttpSettings", {})["host"] = xhttp_domain
+    old_st.setdefault("sockopt", {})["acceptProxyProtocol"] = True
     cur.execute(
-        "UPDATE inbounds SET remark=?, enable=1, listen='', port=8444, tag='inbound-8444', stream_settings=?, sniffing=? WHERE id=?",
-        (f"{emoji_flag} {country_name}-2", json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')), id_xhttp)
+        "UPDATE inbounds SET remark=?, listen='127.0.0.1', stream_settings=?, sniffing=? WHERE id=?",
+        (f"{emoji_flag} {country_name}-2", json.dumps(old_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')), id_xhttp)
     )
 else:
     new_xhttp_st = {
@@ -752,12 +733,12 @@ else:
         "sockopt": {"acceptProxyProtocol": True}
     }
     cur.execute(
-        "INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1,0,0,0,?,1,0,'',8444,'vless',?,?, 'inbound-8444', ?)",
+        "INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1,0,0,0,?,1,0,'127.0.0.1',8444,'vless',?,?, 'inbound-8444', ?)",
         (f"{emoji_flag} {country_name}-2", json.dumps({"clients": [], "decryption": "none", "fallbacks": []}, indent=2), json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')))
     )
     id_xhttp = cur.lastrowid
+    link_all_clients(id_xhttp, "")
 
-link_all_clients(id_xhttp, "")
 upsert_host(id_xhttp, "xhttp-reality", xhttp_domain, 443, "same", "firefox", "[]")
 
 conn.commit()
@@ -962,7 +943,7 @@ sniff_on  = {"enabled": True,  "destOverride": ["http", "tls", "quic", "fakedns"
 
 # 1. VLESS TCP Reality
 id_tcp = insert_inbound(
-    f"{emoji_flag} {country_name}-1", 1, "", 8443, "vless",
+    f"{emoji_flag} {country_name}-1", 1, "127.0.0.1", 8443, "vless",
     {"clients": [], "decryption": "none", "fallbacks": []},
     {
         "network": "tcp",
@@ -982,7 +963,7 @@ id_tcp = insert_inbound(
 
 # 2. VLESS XHTTP Reality
 id_xhttp = insert_inbound(
-    f"{emoji_flag} {country_name}-2", 1, "", 8444, "vless",
+    f"{emoji_flag} {country_name}-2", 1, "127.0.0.1", 8444, "vless",
     {"clients": [], "decryption": "none", "fallbacks": []},
     {
         "network": "xhttp",
@@ -1653,7 +1634,8 @@ expected_inbounds = {
 }
 
 def verify_inbounds(rows):
-    actual = set(rows)
+    actual = {(port, protocol, "tcp" if network == "raw" else network, security)
+              for port, protocol, network, security in rows}
     if not expected_inbounds.issubset(actual):
         raise RuntimeError("Missing or misconfigured TCP/XHTTP REALITY inbound")
 
