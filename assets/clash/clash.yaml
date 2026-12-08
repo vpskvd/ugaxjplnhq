@@ -1157,6 +1157,7 @@ rules:
 
   - "RULE-SET,torrent-trackers,DIRECT"
 
+  - "DOMAIN,www.google.com,DIRECT"
   - "RULE-SET,ru-bundle,VPN"
   - "RULE-SET,refilter_domains,VPN"
   - "RULE-SET,category-ban-ru,VPN"
