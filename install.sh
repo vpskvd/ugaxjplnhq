@@ -426,11 +426,30 @@ backup_existing_state() {
             msg_err "Existing ${XUIDB} found. Re-run with '-update y' to upgrade preserving DB/clients, or '-force y' to replace."
             exit 1
         fi
-        local ts bdir
+        local ts bdir snapshot entry
         ts=$(date +%Y%m%d_%H%M%S)
-        bdir="/root/x-ui-backup-${ts}"
-        mkdir -p "$bdir"
-        [[ -d /etc/x-ui ]] && cp -a /etc/x-ui "${bdir}/etc-x-ui"
+        bdir=$(mktemp -d "/root/x-ui-backup-${ts}-XXXXXXXX")
+        if [[ -d /etc/x-ui ]]; then
+            install -d -m 700 "${bdir}/etc-x-ui"
+            (
+                shopt -s dotglob nullglob
+                for entry in /etc/x-ui/*; do
+                    case "$entry" in
+                        "$XUIDB"|"${XUIDB}-wal"|"${XUIDB}-shm"|"${XUIDB}-journal") continue ;;
+                    esac
+                    cp -a -- "$entry" "${bdir}/etc-x-ui/"
+                done
+            )
+            if [[ -f "$XUIDB" ]]; then
+                snapshot="${bdir}/etc-x-ui/x-ui.db"
+                sqlite3 -readonly "$XUIDB" ".timeout 10000" ".backup '${snapshot}'"
+                chmod 600 "$snapshot"
+                if [[ "$(sqlite3 -readonly "file:${snapshot}?immutable=1" 'PRAGMA quick_check;')" != ok ]]; then
+                    msg_err "SQLite backup failed integrity check: ${snapshot}"
+                    return 1
+                fi
+            fi
+        fi
         [[ -d /etc/nginx ]] && cp -a /etc/nginx "${bdir}/etc-nginx"
         [[ -d /var/www/subpage ]] && cp -a /var/www/subpage "${bdir}/var-www-subpage"
         msg_ok "Backed up existing state to ${bdir}"
@@ -1656,7 +1675,17 @@ verify_installation() {
     XUI_UPDATE="$UPDATE" \
     XUI_DB_PATH="$XUIDB" \
     python3 - <<'PY'
-import os, urllib.request, urllib.parse, http.cookiejar, json, re, sqlite3
+import http.cookiejar
+import json
+import os
+import re
+import sqlite3
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import yaml
 
 domain = os.environ["XUI_DOMAIN"]
 panel_path = os.environ["XUI_PANEL_PATH"]
@@ -1725,15 +1754,74 @@ else:
                FROM inbounds WHERE enable=1"""
         ))
 
-# 3. Verify subscription endpoints through Nginx do not 502 (expect 200 or 404 from x-ui, never 502)
-for p in (sub_path, json_path):
-    try:
-        code = opener.open(f"https://{domain}/{p}/__healthcheck__", timeout=5).status
-    except urllib.error.HTTPError as e:
-        code = e.code
-    assert code in (200, 404), f"Unexpected HTTP {code} from https://{domain}/{p}/"
+# 3. Verify real subscriptions from an entitled client, if one exists.
+with sqlite3.connect(os.environ["XUI_DB_PATH"]) as conn:
+    candidates = conn.execute(
+        """SELECT clients.sub_id, MAX(inbounds.port=8443), MAX(inbounds.port=8444) FROM clients
+           JOIN client_inbounds ON client_inbounds.client_id = clients.id
+           JOIN inbounds ON inbounds.id = client_inbounds.inbound_id
+           LEFT JOIN client_traffics ON client_traffics.email = clients.email
+           WHERE clients.enable=1 AND inbounds.enable=1 AND inbounds.port IN (8443, 8444)
+             AND COALESCE(client_traffics.enable, 1)=1
+             AND (COALESCE(clients.expiry_time, 0)<=0 OR clients.expiry_time>?)
+             AND (COALESCE(client_traffics.expiry_time, 0)<=0 OR client_traffics.expiry_time>?)
+             AND (COALESCE(client_traffics.total, 0)<=0
+                  OR COALESCE(client_traffics.up, 0)+COALESCE(client_traffics.down, 0)<client_traffics.total)
+           GROUP BY clients.sub_id
+           ORDER BY COUNT(DISTINCT inbounds.port) DESC, MIN(clients.id)""",
+        (int(time.time() * 1000),) * 2,
+    ).fetchall()
+sample = next((row for row in candidates if row[0] and re.fullmatch(r"[A-Za-z0-9_-]{4,64}", row[0])), None)
 
-print("Post-install verification passed: panel, TCP/XHTTP REALITY, Nginx proxy, mtr-backend OK")
+
+def get_profile(path, sub_id, user_agent, kind):
+    req = urllib.request.Request(f"https://{domain}/{path}/{sub_id}", headers={"User-Agent": user_agent})
+    try:
+        with opener.open(req, timeout=10) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"{kind} subscription returned HTTP {error.code} for an active client") from None
+    except OSError:
+        raise RuntimeError(f"{kind} subscription is unreachable for an active client") from None
+
+
+def normalize_network(network):
+    return "tcp" if network == "raw" else network
+
+
+if sample:
+    sub_id, tcp_enabled, xhttp_enabled = sample
+    expected_networks = {name for name, enabled in (("tcp", tcp_enabled), ("xhttp", xhttp_enabled)) if enabled}
+    clash_body = get_profile(sub_path, sub_id, "mihomo", "Clash")
+    json_body = get_profile(json_path, sub_id, "v2rayN", "JSON")
+    try:
+        clash = yaml.safe_load(clash_body)
+        profiles = json.loads(json_body)
+    except (yaml.YAMLError, ValueError):
+        raise RuntimeError("Invalid Clash or JSON subscription response") from None
+
+    proxies = clash.get("proxies") if isinstance(clash, dict) else None
+    if not isinstance(proxies, list) or not proxies or any(not isinstance(node, dict) for node in proxies):
+        raise RuntimeError("Clash subscription returned no usable nodes for an active client")
+    groups = [(group.get("name"), group.get("type")) for group in clash.get("proxy-groups", [])]
+    if sorted(groups) != [(name, "select") for name in ("Discord", "VPN", "YouTube")]:
+        raise RuntimeError("Clash subscription has unexpected proxy groups")
+    if not isinstance(profiles, list) or not profiles or any(not isinstance(profile, dict) for profile in profiles):
+        raise RuntimeError("JSON subscription returned no VLESS profiles for an active client")
+    clash_networks = {
+        normalize_network(node.get("network", "tcp")) for node in proxies if node.get("type") == "vless"
+    }
+    json_networks = {
+        normalize_network(outbound.get("streamSettings", {}).get("network", "tcp"))
+        for profile in profiles for outbound in profile.get("outbounds", []) if outbound.get("protocol") == "vless"
+    }
+    if not expected_networks.issubset(clash_networks & json_networks):
+        raise RuntimeError("A managed VLESS transport is missing from the public Clash or JSON subscription")
+    print(f"Public Clash and JSON subscriptions validated for: {', '.join(sorted(expected_networks))}.")
+else:
+    print("No active client on a managed inbound; public subscription content was not tested.")
+
+print("Post-install checks passed: panel, managed inbound settings, Nginx HTTPS and mtr-backend.")
 PY
 }
 
