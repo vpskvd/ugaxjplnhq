@@ -29,13 +29,13 @@ XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df6052
 
 # Pinned SHA-256 checksums for installer assets
 declare -A ASSET_SHA256=(
-    ["assets/clash/clash.yaml"]="ba57b12d9b769062e89abb2ec3cfd8378384a75ef83c05fa85476b1095aa0d11"
-    ["assets/diagnostics/mtr-backend.py"]="15bea26710cc2337a27e3930b6e81017830d15860501f15f49bb542ce96103ac"
+    ["assets/clash/clash.yaml"]="f1268944fc229d67c92e647e4f7723b10bc3a3780ba8e484934109209e2d62c8"
+    ["assets/diagnostics/mtr-backend.py"]="5cad7cae5346094a8ebe2e6099fb1969403a8420a7feffff43efb22ef3fa0d86"
     ["assets/diagnostics/index.html"]="81c23969052ce49d5a219a8d39fdb4ae8a30596048f959500ca2a85aec4c22f2"
     ["assets/diagnostics/librespeed/speedtest.js"]="547fe95eac9c25c1894a479c7189fff4ea3150d42108abb357644a665e4640c2"
     ["assets/diagnostics/librespeed/speedtest_worker.js"]="1474191964a47cda84011070415a1a622f8d139a17a3ed8af7d22adfa8473b34"
     ["assets/json/dns.json"]="5ef38df263b94f9e6b7f89f00b57c983625fee3f51bc66a59855de5e26b7378f"
-    ["assets/json/rules.json"]="3a072d549a9c8c20748f473be177351bc00b68b0b1f3f7e9ecdcedb3bb2fed12"
+    ["assets/json/rules.json"]="7ad12775ae993e28e16302839df9758e4cd5e1d0b32f40780056db9dedeb2050"
 )
 
 # ─── Default argument values ─────────────────────────────────────────────────
@@ -318,11 +318,10 @@ stage_downloads() {
 
     msg_inf "Downloading and verifying installer assets (${GITHUB_REF})..."
     mkdir -p "${STAGE_DIR}/assets/clash" "${STAGE_DIR}/assets/diagnostics/librespeed" "${STAGE_DIR}/assets/json"
+    local rel
     for rel in "${!ASSET_SHA256[@]}"; do
         curl -fsSL "${GITHUB_RAW}/${rel}" -o "${STAGE_DIR}/${rel}"
-        if [[ "$GITHUB_REF" == main || "$GITHUB_REF" =~ ^v1\.[12]\.[0-9]+$ ]]; then
-            verify_sha256 "${STAGE_DIR}/${rel}" "${ASSET_SHA256[$rel]}"
-        fi
+        verify_sha256 "${STAGE_DIR}/${rel}" "${ASSET_SHA256[$rel]}"
     done
 
     local s_panel s_tcp s_xhttp
@@ -1648,6 +1647,15 @@ username = os.environ["XUI_USER"]
 password = os.environ["XUI_PASS"]
 mtr_port = int(os.environ["XUI_MTR_PORT"])
 is_update = os.environ["XUI_UPDATE"] == "y"
+expected_inbounds = {
+    (8443, "vless", "tcp", "reality"),
+    (8444, "vless", "xhttp", "reality"),
+}
+
+def verify_inbounds(rows):
+    actual = set(rows)
+    if not expected_inbounds.issubset(actual):
+        raise RuntimeError("Missing or misconfigured TCP/XHTTP REALITY inbound")
 
 # 1. Check mtr-backend health
 health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{mtr_port}/health", timeout=5).read().decode())
@@ -1677,11 +1685,25 @@ if not is_update:
     login_res = json.loads(opener.open(login_req, timeout=10).read().decode())
     assert login_res.get("success") is True, f"Panel login failed: {login_res}"
     inbounds_res = json.loads(opener.open(f"{base}/panel/api/inbounds/list", timeout=10).read().decode())
-    assert inbounds_res.get("success") is True and len(inbounds_res.get("obj", [])) == 3, f"Unexpected inbounds: {inbounds_res}"
+    assert inbounds_res.get("success") is True, "Failed to fetch panel inbounds"
+    rows = []
+    for inbound in inbounds_res.get("obj") or []:
+        if not inbound.get("enable"):
+            continue
+        stream = inbound.get("streamSettings")
+        if isinstance(stream, str):
+            stream = json.loads(stream)
+        stream = stream or {}
+        rows.append((inbound.get("port"), inbound.get("protocol"),
+                     stream.get("network"), stream.get("security")))
+    verify_inbounds(rows)
 else:
-    conn = sqlite3.connect(os.environ["XUI_DB_PATH"])
-    cnt = conn.execute("SELECT COUNT(*) FROM inbounds WHERE enable=1").fetchone()[0]
-    assert cnt == 3, f"Expected 3 enabled inbounds after update, got {cnt}"
+    with sqlite3.connect(os.environ["XUI_DB_PATH"]) as conn:
+        verify_inbounds(conn.execute(
+            """SELECT port, protocol, json_extract(stream_settings, '$.network'),
+                      json_extract(stream_settings, '$.security')
+               FROM inbounds WHERE enable=1"""
+        ))
 
 # 3. Verify subscription endpoints through Nginx do not 502 (expect 200 or 404 from x-ui, never 502)
 for p in (sub_path, json_path):
@@ -1691,7 +1713,7 @@ for p in (sub_path, json_path):
         code = e.code
     assert code in (200, 404), f"Unexpected HTTP {code} from https://{domain}/{p}/"
 
-print("Post-install verification passed: panel, 3 inbounds, Nginx proxy, mtr-backend OK")
+print("Post-install verification passed: panel, TCP/XHTTP REALITY, Nginx proxy, mtr-backend OK")
 PY
 }
 

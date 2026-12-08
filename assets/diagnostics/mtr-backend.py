@@ -93,9 +93,10 @@ def validate_ip(raw: str) -> str:
 
 def validate_packet_count(raw: str) -> int:
     """Parse and validate packet count. Returns int or raises ValueError."""
-    if not re.fullmatch(r"[0-9]{1,2}", raw.strip()):
-        raise ValueError("Packet count must be a 1-2 digit integer")
-    n = int(raw.strip())
+    value = raw.strip()
+    if not re.fullmatch(rf"[0-9]{{1,{len(str(MAX_PACKET_COUNT))}}}", value):
+        raise ValueError("Packet count must be a decimal integer within the allowed range")
+    n = int(value)
     if not (MIN_PACKET_COUNT <= n <= MAX_PACKET_COUNT):
         raise ValueError(f"Packet count must be between {MIN_PACKET_COUNT} and {MAX_PACKET_COUNT}")
     return n

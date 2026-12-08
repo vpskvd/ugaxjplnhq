@@ -1114,6 +1114,8 @@ rules:
 
   - "RULE-SET,itdog-discord-domains,Discord"
   - "AND,((NETWORK,udp),(RULE-SET,itdog-discord-domains)),REJECT"
+  - "PROCESS-NAME-REGEX,(?i)^(discord(ptb|canary|development)?|vesktop)([.]exe)?$,Discord"
+  - "AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^(discord(ptb|canary|development)?|vesktop)([.]exe)?$)),REJECT"
   - "AND,((NETWORK,udp),(DST-PORT,19294-19344),(RULE-SET,discord-voiceips,no-resolve)),Discord"
   - "AND,((NETWORK,udp),(DST-PORT,19294-19344),(RULE-SET,discord-voiceips,no-resolve)),REJECT"
   - "AND,((NETWORK,udp),(DST-PORT,50000-65535),(RULE-SET,discord-voiceips,no-resolve)),Discord"
@@ -1136,8 +1138,6 @@ rules:
   - "RULE-SET,youtube,YouTube"
   - "AND,((NETWORK,udp),(RULE-SET,youtube)),REJECT"
 
-  - "PROCESS-NAME-REGEX,(?i)^(discord(ptb|canary|development)?|vesktop)([.]exe)?$,Discord"
-  - "AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^(discord(ptb|canary|development)?|vesktop)([.]exe)?$)),REJECT"
   - "PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$,VPN"
   - "AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$)),REJECT"
   - "RULE-SET,telegram-domains,VPN"
