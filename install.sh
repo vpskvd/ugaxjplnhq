@@ -12,7 +12,8 @@ msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
 GITHUB_REPO="vpskvd/ugaxjplnhq"
-GITHUB_REF="${GITHUB_REF:-main}"
+# This revision contains the assets matching ASSET_SHA256 below.
+GITHUB_REF="${GITHUB_REF:-594761c57cdfb0717d186326ccb52168b42b09b0}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
 ACME_WEBROOT="/var/www/3x-ui-acme"
@@ -65,7 +66,7 @@ Usage: $0 [options]
   -reality_domain <domain>    Separate domain for VLESS TCP Reality camouflage
   -xhttp_domain <domain>      Separate domain for VLESS XHTTP Reality camouflage
   -version <tag>              3x-ui release tag (default: ${PANEL_VERSION})
-  -github_ref <ref>           Installer repository ref/tag (default: ${GITHUB_REF})
+  -github_ref <ref>           Installer asset ref/tag (default: ${GITHUB_REF})
   -force y|n                  Overwrite existing x-ui/nginx configs on fresh install (backs up first)
   -uninstall y                Uninstall 3x-ui and installer-managed configs only
   -h, --help                  Show this help
