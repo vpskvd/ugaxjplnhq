@@ -123,6 +123,7 @@ dns:
     "+.discord.media":
       - "https://1.1.1.1/dns-query"
       - "https://1.1.1.1/dns-query#Discord"
+    "rule-set:geosite-private": system
 
 ${PROXIES_BLOCK}
 
