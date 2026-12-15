@@ -162,9 +162,6 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-# ─── Detect package manager ──────────────────────────────────────────────────
-Pak=$(type apt-get &>/dev/null && echo "apt-get" || echo "yum")
-
 # ─────────────────────────────────────────────────────────────────────────────
 # UNINSTALL (scoped strictly to installer-managed files)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -336,11 +333,47 @@ validate_domains() {
 # ─────────────────────────────────────────────────────────────────────────────
 # INSTALL PACKAGES (no UFW disable!)
 # ─────────────────────────────────────────────────────────────────────────────
+run_apt() {
+    local -x LC_ALL=C
+    local rc errors offset remaining=300 deadline=$((SECONDS + 300))
+    while :; do
+        offset=$(wc -c <"$STEP_LOG")
+        # APT waits for unattended-upgrades to release the dpkg locks. The list
+        # and archive locks can still fail immediately, particularly at boot.
+        if apt-get -y -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout="$remaining" "$@"; then
+            return 0
+        else
+            rc=$?
+        fi
+
+        # Only inspect this attempt. Never retry unrelated package errors.
+        errors=$(tail -c "+$((offset + 1))" "$STEP_LOG" |
+            grep -E '^(E:|Error:|Err:[0-9]+|dpkg: error)' | tail -n 3 |
+            sed -E 's#(https?://)[^ /@]+@#\1[redacted]@#g; s/[[:cntrl:]]//g' || true)
+        if [[ $rc != 100 || "$errors" != *"Could not get lock /var/"* ]]; then
+            break
+        fi
+        remaining=$((deadline - SECONDS))
+        if (( remaining <= 0 )); then
+            msg_err "APT is still busy after 5 minutes. Wait for the system update to finish and retry."
+            break
+        fi
+        sleep "$((remaining < 3 ? remaining : 3))"
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || remaining=0
+    done
+    STEP_NAME="apt-get $1"
+    if [[ -n "$errors" ]]; then
+        msg_err "$errors"
+    fi
+    return "$rc"
+}
+
 install_packages() {
     if [[ ${INSTALL} == "y" ]]; then
         local -x DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none NEEDRESTART_MODE=l
-        $Pak -y -o Dpkg::Use-Pty=0 update
-        $Pak -y -o Dpkg::Use-Pty=0 install curl wget jq bash sudo nginx-full certbot python3-certbot-nginx \
+        run_apt update
+        run_apt install curl wget jq bash sudo nginx-full certbot python3-certbot-nginx \
             sqlite3 ufw iproute2 netcat-openbsd mtr python3 python3-yaml python3-bcrypt openssl libcap2-bin ca-certificates
         systemctl daemon-reload
         systemctl enable nginx
