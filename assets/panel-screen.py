@@ -80,7 +80,6 @@ def display(url, username, password):
     print(f"Username:     {username}")
     print(f"Password:     {password or '[not saved]'}")
     print(f"Diagnostics:  {url}diag")
-    print("Please save this screen!")
 
 
 def main():

@@ -46,7 +46,7 @@ XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df6052
 
 # Pinned SHA-256 checksums for installer assets
 declare -A ASSET_SHA256=(
-    ["assets/panel-screen.py"]="436bad6a912ee32c884a983a992c6301477012696502a01fb1f75129f866f441"
+    ["assets/panel-screen.py"]="25bd72da986da973ec9fa5297a53ac1b2b6bfbf75a6e9905feb233d046893812"
     ["assets/reality.py"]="b203cc225b93ee3ca2ce6074ac24f9bef531080cb1092094cdd15910677dd0b1"
     ["assets/clash/clash.yaml"]="702eedcc539252737bdfd60e36478769fd4a9e63a88b1418554bda8a5b96e3e7"
     ["assets/diagnostics/mtr-backend.py"]="b34e60cf592752da674ba9010ac792503cfa624f33709337d2b9495bbe4206b9"
@@ -89,7 +89,7 @@ usage() {
 Usage: $0 [options]
   -subdomain <domain>         Primary domain (panel and subscriptions)
   -reality_domain <domain>    TCP Reality domain
-  -xhttp_domain <domain>      Separate domain for VLESS XHTTP Reality camouflage
+  -xhttp_domain <domain>      Separate domain for VLESS XHTTP Reality
   -version <tag>              3x-ui release tag (default: ${PANEL_VERSION})
   -github_ref <ref>           Installer repository ref/tag (default: ${GITHUB_REF})
   -update y                   Upgrade an existing installation, preserving clients
@@ -267,21 +267,21 @@ is_valid_domain() {
 
 validate_domains() {
     while [[ -z "$domain" ]]; do
-        echo -en "Enter subdomain for panel/subscriptions (sub.domain.tld): " >&"$status_fd"
+        echo -en "Enter subdomain for panel: " >&"$status_fd"
         read -r domain
     done
     domain=$(echo "$domain" | tr -d '[:space:]')
     is_valid_domain "$domain" || { msg_err "Invalid domain format: ${domain}"; exit 1; }
 
     while [[ -z "$reality_domain" ]]; do
-        echo -en "Enter subdomain for TCP Reality camouflage (sub.domain.tld): " >&"$status_fd"
+        echo -en "Enter subdomain for TCP Reality: " >&"$status_fd"
         read -r reality_domain
     done
     reality_domain=$(echo "$reality_domain" | tr -d '[:space:]')
     is_valid_domain "$reality_domain" || { msg_err "Invalid TCP Reality domain format: ${reality_domain}"; exit 1; }
 
     while [[ -z "$xhttp_domain" ]]; do
-        echo -en "Enter subdomain for XHTTP Reality camouflage (sub.domain.tld): " >&"$status_fd"
+        echo -en "Enter subdomain for XHTTP Reality: " >&"$status_fd"
         read -r xhttp_domain
     done
     xhttp_domain=$(echo "$xhttp_domain" | tr -d '[:space:]')
@@ -1647,7 +1647,7 @@ show_results() {
         if ! printf '%s' "$config_password" | "$PANEL_SCREEN" --store; then
             msg_err "Could not save credentials. Run $PANEL_SCREEN --remember after saving the password."
             if [[ -t 1 ]]; then
-                printf 'X-UI Panel:   https://%s/%s/\nUsername:     %s\nPassword:     %s\nDiagnostics:  https://%s/%s/diag\nPlease save this screen!\n' \
+                printf 'X-UI Panel:   https://%s/%s/\nUsername:     %s\nPassword:     %s\nDiagnostics:  https://%s/%s/diag\n' \
                     "$domain" "$panel_path" "$config_username" "$config_password" "$domain" "$panel_path"
             fi
             return 1

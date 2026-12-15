@@ -30,7 +30,7 @@ reality = load("reality")
 
 
 class LoginTest(unittest.TestCase):
-    def test_summary_is_five_lines_and_terminal_only(self):
+    def test_summary_is_four_lines_and_terminal_only(self):
         output = io.StringIO()
         with patch.object(sys, "stdout", output):
             screen.display("https://panel.example/path/", "user", "sample")
@@ -42,7 +42,6 @@ class LoginTest(unittest.TestCase):
             "Username:     user",
             "Password:     sample",
             "Diagnostics:  https://panel.example/path/diag",
-            "Please save this screen!",
         ])
 
     def test_rotation_and_failed_entry(self):
