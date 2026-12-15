@@ -7,7 +7,41 @@ set -euo pipefail
 # ─── Output helpers ──────────────────────────────────────────────────────────
 exec {status_fd}>&2
 msg_ok()  { printf '\033[1;32m✓\033[0m %s\n' "$1"; }
-msg_err() { printf '\033[1;31m✗\033[0m %s\n' "$1" >&"$status_fd"; }
+msg_err() {
+    stop_dots
+    printf '\033[1;31m✗\033[0m %s\n' "$1" >&"$status_fd"
+}
+
+DOTS_OWNER=""
+start_dots() {
+    [[ -t 1 && -t "$status_fd" && ${TERM:-dumb} != dumb ]] || return 0
+    DOTS_OWNER=$BASHPID
+    # A private pipe doubles as a timer. Closing it wakes the loop immediately,
+    # without reading the user's input or starting a new sleep process per frame.
+    coproc STEP_DOTS {
+        while :; do
+            for frame in '·' '··' '···' '··' '·' ''; do
+                IFS= read -r -t 0.25 _ && exit 0
+                (( $? > 128 )) || exit 0  # EOF stops the loop, timeout advances it.
+                printf '\r\033[?25l\033[1;32m%s\033[0m\033[K' "$frame" >&"$status_fd"
+            done
+        done
+    }
+}
+
+stop_dots() {
+    # Bash drops the coprocess variables if the animation was interrupted first.
+    [[ $DOTS_OWNER == "$BASHPID" ]] || return 0
+    local pid=${STEP_DOTS_PID:-} input=${STEP_DOTS[1]:-}
+    if [[ -n "$input" ]]; then
+        exec {input}>&-
+    fi
+    if [[ -n "$pid" ]]; then
+        wait "$pid" 2>/dev/null || true
+    fi
+    printf '\r\033[K\033[?25h' >&"$status_fd" || true
+    DOTS_OWNER=""
+}
 
 # Run in the current shell so generated paths and ports survive each step.
 # A normal command (not "if" or "||") keeps errexit active inside functions.
@@ -17,7 +51,9 @@ run_step() {
     STEP_NAME=$1
     shift
     STEP_LOG=$(mktemp /var/log/3x-ui-pro.XXXXXXXX)
+    start_dots
     "$@" >"$STEP_LOG" 2>&1
+    stop_dots
     rm -f -- "$STEP_LOG"
     STEP_LOG=""
     msg_ok "$STEP_NAME"
@@ -70,6 +106,7 @@ STAGE_DIR=""
 
 cleanup_stage() {
     local rc=$?
+    stop_dots
     if [[ -n "$STEP_LOG" && -e "$STEP_LOG" ]]; then
         if (( rc != 0 )); then
             msg_err "Step failed ($rc) — $STEP_NAME. Details in $STEP_LOG"
@@ -82,6 +119,9 @@ cleanup_stage() {
     fi
 }
 trap cleanup_stage EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # ─── Argument parsing ────────────────────────────────────────────────────────
 usage() {
@@ -542,8 +582,6 @@ PY
         [[ -z "$diag_path" ]] && diag_path="/net-$(gen_random_string 12)/"
         [[ -z "$diag_token" ]] && diag_token="$(gen_random_string 16)"
     fi
-
-    validate_domains
 }
 
 update_panel_preserve_db() {
@@ -1692,6 +1730,7 @@ main() {
     run_step "Required packages ready" prepare_system
     if [[ "$UPDATE" == "y" ]]; then
         run_step "Panel settings loaded" load_existing_state_for_update
+        validate_domains
     else
         read -r sub_port panel_port mtr_backend_port < <(allocate_three_ports)
         sub_path=$(gen_random_string 10)
