@@ -252,7 +252,7 @@ def validate_clash_proxies(parsed: object) -> list[dict]:
     proxies = parsed.get("proxies") if isinstance(parsed, dict) else None
     if not isinstance(proxies, list) or not proxies:
         raise ValueError("Clash subscription contains no nodes")
-    reserved = {"vpn", "youtube", "discord", "telegram", "final", "direct",
+    reserved = {"vpn", "youtube", "discord", "final", "direct",
                 "reject", "reject-drop", "pass", "compatible", "global"}
     seen = set()
     for proxy in proxies:

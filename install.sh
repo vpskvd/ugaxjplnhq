@@ -5,9 +5,24 @@ set -euo pipefail
 [[ $EUID -ne 0 ]] && { echo "Run as root: sudo bash $0"; exit 1; }
 
 # ─── Output helpers ──────────────────────────────────────────────────────────
-msg_ok()  { echo -e "\e[1;42m $1 \e[0m"; }
-msg_err() { echo -e "\e[1;41m $1 \e[0m" >&2; }
-msg_inf() { echo -e "\e[1;34m$1\e[0m"; }
+exec {status_fd}>&2
+msg_ok()  { printf '\033[1;32m✓\033[0m %s\n' "$1"; }
+msg_err() { printf '\033[1;31m✗\033[0m %s\n' "$1" >&"$status_fd"; }
+
+# Run in the current shell so generated paths and ports survive each step.
+# A normal command (not "if" or "||") keeps errexit active inside functions.
+STEP_LOG=""
+STEP_NAME=""
+run_step() {
+    STEP_NAME=$1
+    shift
+    STEP_LOG=$(mktemp /var/log/3x-ui-pro.XXXXXXXX)
+    "$@" >"$STEP_LOG" 2>&1
+    rm -f -- "$STEP_LOG"
+    STEP_LOG=""
+    msg_ok "$STEP_NAME"
+    STEP_NAME=""
+}
 
 # ─── Constants & Pinned Versions ─────────────────────────────────────────────
 XUIDB="/etc/x-ui/x-ui.db"
@@ -15,6 +30,8 @@ GITHUB_REPO="vpskvd/ugaxjplnhq"
 GITHUB_REF="${GITHUB_REF:-main}"
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_REF}"
 MANIFEST_FILE="/var/lib/3x-ui-pro/manifest.txt"
+PANEL_SCREEN="/usr/local/sbin/3x-ui-screen"
+LOGIN_HOOK="/etc/profile.d/3x-ui-pro.sh"
 PANEL_VERSION="${PANEL_VERSION:-v3.12.0}"
 FAKE_SITE_COUNT=50
 
@@ -29,8 +46,10 @@ XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df6052
 
 # Pinned SHA-256 checksums for installer assets
 declare -A ASSET_SHA256=(
-    ["assets/clash/clash.yaml"]="85297b5b9fd188a4c529be07ab656e3ae636c2ff359b4f228fc274b5aa531f42"
-    ["assets/diagnostics/mtr-backend.py"]="256308bb773f74cac1dcf508a4849198cec44a71c23c21ea5125aca8d1f723a8"
+    ["assets/panel-screen.py"]="436bad6a912ee32c884a983a992c6301477012696502a01fb1f75129f866f441"
+    ["assets/reality.py"]="b203cc225b93ee3ca2ce6074ac24f9bef531080cb1092094cdd15910677dd0b1"
+    ["assets/clash/clash.yaml"]="702eedcc539252737bdfd60e36478769fd4a9e63a88b1418554bda8a5b96e3e7"
+    ["assets/diagnostics/mtr-backend.py"]="b34e60cf592752da674ba9010ac792503cfa624f33709337d2b9495bbe4206b9"
     ["assets/diagnostics/index.html"]="81c23969052ce49d5a219a8d39fdb4ae8a30596048f959500ca2a85aec4c22f2"
     ["assets/diagnostics/librespeed/speedtest.js"]="547fe95eac9c25c1894a479c7189fff4ea3150d42108abb357644a665e4640c2"
     ["assets/diagnostics/librespeed/speedtest_worker.js"]="1474191964a47cda84011070415a1a622f8d139a17a3ed8af7d22adfa8473b34"
@@ -50,6 +69,14 @@ custom_version_set="n"
 STAGE_DIR=""
 
 cleanup_stage() {
+    local rc=$?
+    if [[ -n "$STEP_LOG" && -e "$STEP_LOG" ]]; then
+        if (( rc != 0 )); then
+            msg_err "Step failed ($rc) — $STEP_NAME. Details in $STEP_LOG"
+        else
+            rm -f -- "$STEP_LOG"
+        fi
+    fi
     if [[ -n "${STAGE_DIR:-}" && -d "${STAGE_DIR:-}" ]]; then
         rm -rf "$STAGE_DIR"
     fi
@@ -61,7 +88,7 @@ usage() {
     cat <<EOF
 Usage: $0 [options]
   -subdomain <domain>         Primary domain (panel and subscriptions)
-  -reality_domain <domain>    TCP Reality domain and Hysteria 2 TLS name (UDP 443)
+  -reality_domain <domain>    TCP Reality domain
   -xhttp_domain <domain>      Separate domain for VLESS XHTTP Reality camouflage
   -version <tag>              3x-ui release tag (default: ${PANEL_VERSION})
   -github_ref <ref>           Installer repository ref/tag (default: ${GITHUB_REF})
@@ -107,6 +134,8 @@ uninstall_xui() {
     printf 'y\n' | x-ui uninstall 2>/dev/null || true
     rm -rf /etc/x-ui/ /usr/local/x-ui/ /etc/systemd/system/x-ui.service
     rm -f  /usr/bin/x-ui
+    rm -f -- "$LOGIN_HOOK" "$PANEL_SCREEN" /var/lib/3x-ui-pro/private/panel.cred
+    rmdir /var/lib/3x-ui-pro/private 2>/dev/null || true
 
     systemctl stop mtr-backend 2>/dev/null || true
     systemctl disable mtr-backend 2>/dev/null || true
@@ -145,9 +174,7 @@ uninstall_xui() {
 }
 
 if [[ ${UNINSTALL} == "y" ]]; then
-    uninstall_xui
-    clear || true
-    msg_ok "Installer components uninstalled (unrelated nginx sites preserved)!"
+    run_step "Installer components removed" uninstall_xui
     exit 0
 fi
 
@@ -240,21 +267,21 @@ is_valid_domain() {
 
 validate_domains() {
     while [[ -z "$domain" ]]; do
-        echo -en "Enter subdomain for panel/subscriptions (sub.domain.tld): "
+        echo -en "Enter subdomain for panel/subscriptions (sub.domain.tld): " >&"$status_fd"
         read -r domain
     done
     domain=$(echo "$domain" | tr -d '[:space:]')
     is_valid_domain "$domain" || { msg_err "Invalid domain format: ${domain}"; exit 1; }
 
     while [[ -z "$reality_domain" ]]; do
-        echo -en "Enter subdomain for TCP Reality camouflage (sub.domain.tld): "
+        echo -en "Enter subdomain for TCP Reality camouflage (sub.domain.tld): " >&"$status_fd"
         read -r reality_domain
     done
     reality_domain=$(echo "$reality_domain" | tr -d '[:space:]')
     is_valid_domain "$reality_domain" || { msg_err "Invalid TCP Reality domain format: ${reality_domain}"; exit 1; }
 
     while [[ -z "$xhttp_domain" ]]; do
-        echo -en "Enter subdomain for XHTTP Reality camouflage (sub.domain.tld): "
+        echo -en "Enter subdomain for XHTTP Reality camouflage (sub.domain.tld): " >&"$status_fd"
         read -r xhttp_domain
     done
     xhttp_domain=$(echo "$xhttp_domain" | tr -d '[:space:]')
@@ -271,9 +298,10 @@ validate_domains() {
 # ─────────────────────────────────────────────────────────────────────────────
 install_packages() {
     if [[ ${INSTALL} == "y" ]]; then
-        $Pak -y update
-        $Pak -y install curl wget jq bash sudo nginx-full certbot python3-certbot-nginx \
-            sqlite3 ufw iproute2 netcat-openbsd mtr python3 python3-yaml openssl libcap2-bin ca-certificates
+        local -x DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none NEEDRESTART_MODE=l
+        $Pak -y -o Dpkg::Use-Pty=0 update
+        $Pak -y -o Dpkg::Use-Pty=0 install curl wget jq bash sudo nginx-full certbot python3-certbot-nginx \
+            sqlite3 ufw iproute2 netcat-openbsd mtr python3 python3-yaml python3-bcrypt openssl libcap2-bin ca-certificates
         systemctl daemon-reload
         systemctl enable nginx
     fi
@@ -302,7 +330,6 @@ detect_location() {
 # ─────────────────────────────────────────────────────────────────────────────
 stage_downloads() {
     STAGE_DIR=$(mktemp -d /tmp/xui-install.XXXXXX)
-    prepare_hysteria2
     detect_location
     local arch tag_version tar_url tar_sha="" sh_url
     arch=$(_arch)
@@ -322,7 +349,6 @@ stage_downloads() {
     tar_url="https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-${arch}.tar.gz"
     sh_url="https://raw.githubusercontent.com/MHSanaei/3x-ui/${tag_version}/x-ui.sh"
 
-    msg_inf "Downloading and verifying 3x-ui ${tag_version} (${arch})..."
     curl -fsSL "$tar_url" -o "${STAGE_DIR}/x-ui.tar.gz"
     verify_sha256 "${STAGE_DIR}/x-ui.tar.gz" "$tar_sha"
 
@@ -331,7 +357,6 @@ stage_downloads() {
         verify_sha256 "${STAGE_DIR}/x-ui.sh" "$XUI_SH_SHA256_V3120"
     fi
 
-    msg_inf "Downloading and verifying installer assets (${GITHUB_REF})..."
     mkdir -p "${STAGE_DIR}/assets/clash" "${STAGE_DIR}/assets/diagnostics/librespeed" "${STAGE_DIR}/assets/json"
     for rel in "${!ASSET_SHA256[@]}"; do
         curl -fsSL "${GITHUB_RAW}/${rel}" -o "${STAGE_DIR}/${rel}"
@@ -345,85 +370,6 @@ stage_downloads() {
     curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${s_panel}/index.html" -o "${STAGE_DIR}/site-panel.html"
     curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${s_tcp}/index.html"   -o "${STAGE_DIR}/site-tcp.html"
     curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${s_xhttp}/index.html" -o "${STAGE_DIR}/site-xhttp.html"
-    msg_ok "All downloads verified (cover sites: ${s_panel}, ${s_tcp}, ${s_xhttp})."
-}
-
-# Keep the installer self-contained. Both DB paths import this helper inside
-# their existing transaction. Check for conflicts before stopping any service.
-prepare_hysteria2() {
-    cat > "${STAGE_DIR}/hysteria2.py" <<'PY'
-import ipaddress
-import json
-import sqlite3
-import subprocess
-import sys
-
-
-def existing_hy2(cur, domain):
-    rows = cur.execute(
-        "SELECT id, port, tag, protocol, settings, stream_settings FROM inbounds "
-        "WHERE node_id IS NULL AND (port=443 OR tag='inbound-443')"
-    ).fetchall()
-    if not rows:
-        return None
-    if len(rows) == 1:
-        iid, port, tag, proto, settings, stream = rows[0]
-        if port == 443 and tag == "inbound-443" and proto == "hysteria":
-            st = json.loads(stream)
-            if (json.loads(settings).get("version") == 2 and st.get("network") == "hysteria"
-                    and st.get("hysteriaSettings", {}).get("version") == 2
-                    and st.get("security") == "tls" and st.get("tlsSettings", {}).get("serverName") == domain):
-                return iid
-    raise SystemExit("Port 443 or tag inbound-443 belongs to another inbound. Check 3x-ui before updating.")
-
-
-def ensure_hy2(cur, remark, domain, ip):
-    iid = existing_hy2(cur, domain)
-    if iid is not None:
-        # Preserve panel edits, credentials, counters and explicit client assignments.
-        cur.execute("UPDATE inbounds SET remark=?, sub_sort_index=2 WHERE id=?", (remark, iid))
-        return iid, False
-
-    cert_dir = f"/etc/letsencrypt/live/{domain}"
-    stream = {
-        "network": "hysteria", "security": "tls",
-        "hysteriaSettings": {"version": 2, "udpIdleTimeout": 60},
-        "tlsSettings": {
-            "serverName": domain, "alpn": ["h3"], "minVersion": "1.3", "maxVersion": "1.3",
-            "rejectUnknownSni": True,
-            "certificates": [{
-                "certificateFile": f"{cert_dir}/fullchain.pem", "keyFile": f"{cert_dir}/privkey.pem",
-                "oneTimeLoading": False, "usage": "encipherment", "buildChain": False,
-            }],
-            "settings": {"serverName": domain, "allowInsecure": False},
-        },
-    }
-    # A private source IP behind NAT is not a usable subscription endpoint.
-    try:
-        address = ip if ipaddress.IPv4Address(ip).is_global else domain
-    except ipaddress.AddressValueError:
-        address = domain
-    cur.execute(
-        """INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen,
-           port, protocol, settings, stream_settings, tag, sniffing, sub_sort_index, share_addr_strategy, share_addr)
-           VALUES (1,0,0,0,?,1,0,'0.0.0.0',443,'hysteria',?,?,'inbound-443',?,2,'custom',?)""",
-        (remark, json.dumps({"version": 2, "clients": []}), json.dumps(stream),
-         json.dumps({"enabled": False}), address)
-    )
-    return cur.lastrowid, True
-
-
-if __name__ == "__main__":
-    db_path, update, domain = sys.argv[1:]
-    existing = None
-    if update == "y":
-        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as db:
-            existing = existing_hy2(db.cursor(), domain)
-    sockets = subprocess.check_output(["ss", "-H", "-lunp", "sport = :443"], text=True)
-    if any(existing is None or '"xray-linux-' not in line for line in sockets.splitlines()):
-        raise SystemExit("UDP port 443 is already in use. Hysteria 2 needs this port.")
-PY
-    python3 "${STAGE_DIR}/hysteria2.py" "$XUIDB" "$UPDATE" "$reality_domain"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -440,12 +386,13 @@ get_ssl_certs() {
     done
 
     if [[ "$need_issue" == "y" ]]; then
+        STEP_NAME="TLS certificates issued"
         local nginx_was_active="n"
         systemctl is-active --quiet nginx && nginx_was_active="y"
         [[ "$nginx_was_active" == "y" ]] && systemctl stop nginx
 
         for d in "$domain" "$reality_domain" "$xhttp_domain"; do
-            if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" ]] \
+            if [[ ! -f "/etc/letsencrypt/live/${d}/fullchain.pem" || ! -f "/etc/letsencrypt/live/${d}/privkey.pem" ]] \
                || ! openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/${d}/fullchain.pem" >/dev/null 2>&1; then
                 if ! certbot certonly --standalone --non-interactive --agree-tos \
                         --register-unsafely-without-email -d "$d"; then
@@ -480,7 +427,7 @@ backup_existing_state() {
         [[ -d /etc/x-ui ]] && cp -a /etc/x-ui "${bdir}/etc-x-ui"
         [[ -d /etc/nginx ]] && cp -a /etc/nginx "${bdir}/etc-nginx"
         [[ -d /var/www/subpage ]] && cp -a /var/www/subpage "${bdir}/var-www-subpage"
-        msg_ok "Backed up existing state to ${bdir}"
+        STEP_NAME="Backup saved to $bdir"
     fi
 }
 
@@ -597,7 +544,6 @@ PY
     fi
 
     validate_domains
-    msg_ok "Loaded existing state: domain=${domain}, reality=${reality_domain}, xhttp=${xhttp_domain}"
 }
 
 update_panel_preserve_db() {
@@ -616,7 +562,7 @@ update_panel_preserve_db() {
     fi
     install -m 755 "${STAGE_DIR}/x-ui.sh" /usr/bin/x-ui
 
-    /usr/local/x-ui/x-ui migrate
+    /usr/local/x-ui/x-ui migrate >/dev/null
     /usr/local/x-ui/x-ui setting \
         -listenIP   "127.0.0.1" \
         -webCert    "/root/cert/${domain}/fullchain.pem" \
@@ -625,23 +571,13 @@ update_panel_preserve_db() {
     cp -f /usr/local/x-ui/x-ui.service.debian /etc/systemd/system/x-ui.service
     systemctl daemon-reload
     systemctl enable x-ui
-    msg_ok "3x-ui binary updated cleanly with existing DB and credentials preserved."
 }
 
 update_xui_db_preserve_clients() {
-    local out2 private_key_xhttp public_key_xhttp xray_bin
-    xray_bin="/usr/local/x-ui/bin/xray-linux-$(_arch)"
+    local xray_bin="/usr/local/x-ui/bin/xray-linux-$(_arch)"
     [[ -f "$xray_bin" ]] || xray_bin="/usr/local/x-ui/bin/xray-linux-arm"
-    out2=$("$xray_bin" x25519)
-    private_key_xhttp=$(echo "$out2" | grep "^PrivateKey:" | awk '{print $2}')
-    public_key_xhttp=$(echo "$out2"  | grep "^Password"   | awk '{print $3}')
-    [[ -n "$private_key_xhttp" && -n "$public_key_xhttp" ]] || { msg_err "Failed to generate x25519 keys"; exit 1; }
 
-    local shor_xhttp shor_xhttp_json
-    shor_xhttp=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
-                $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
-    shor_xhttp_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor_xhttp[@]}")
-
+    XUI_XRAY_BIN="$xray_bin" \
     XUI_DB_PATH="$XUIDB" \
     XUI_DOMAIN="$domain" \
     XUI_REALITY_DOMAIN="$reality_domain" \
@@ -651,18 +587,14 @@ update_xui_db_preserve_clients() {
     XUI_JSON_PATH="$json_path" \
     XUI_CLASH_PATH="$clash_path" \
     XUI_XHTTP_PATH="$xhttp_path" \
-    XUI_PRIV_XHTTP="$private_key_xhttp" \
-    XUI_PUB_XHTTP="$public_key_xhttp" \
     XUI_EMOJI_FLAG="$emoji_flag" \
     XUI_COUNTRY_NAME="$country_name" \
-    XUI_SHORT_IDS_XHTTP="$shor_xhttp_json" \
     XUI_STAGE_DIR="$STAGE_DIR" \
-    XUI_IP4="$IP4" \
     python3 -I - <<'PY'
 import os, sqlite3, json, secrets, string, sys, time
 
-sys.path.insert(0, os.environ["XUI_STAGE_DIR"])
-from hysteria2 import ensure_hy2
+sys.path.insert(0, os.path.join(os.environ["XUI_STAGE_DIR"], "assets"))
+from reality import create_inbound, new_stream, SNIFFING
 
 db_path = os.environ["XUI_DB_PATH"]
 domain = os.environ["XUI_DOMAIN"]
@@ -673,11 +605,8 @@ sub_path = os.environ["XUI_SUB_PATH"]
 json_path = os.environ["XUI_JSON_PATH"]
 clash_path = os.environ["XUI_CLASH_PATH"]
 xhttp_path = os.environ["XUI_XHTTP_PATH"]
-priv_xhttp = os.environ["XUI_PRIV_XHTTP"]
-pub_xhttp = os.environ["XUI_PUB_XHTTP"]
 emoji_flag = os.environ["XUI_EMOJI_FLAG"]
 country_name = os.environ["XUI_COUNTRY_NAME"]
-short_ids_xhttp = json.loads(os.environ["XUI_SHORT_IDS_XHTTP"])
 stage_dir = os.environ["XUI_STAGE_DIR"]
 
 dns_str = json.dumps(json.load(open(f"{stage_dir}/assets/json/dns.json")), ensure_ascii=False)
@@ -765,7 +694,7 @@ for del_id, in cur.execute("SELECT id FROM inbounds WHERE protocol='trojan' OR s
     cur.execute("DELETE FROM hosts WHERE inbound_id=?", (del_id,))
     cur.execute("DELETE FROM inbounds WHERE id=?", (del_id,))
 
-# 2. Keep the existing TCP Reality ID, client links and panel enable switch.
+# 2. Locate the managed inbounds without changing IDs or existing client links.
 id_tcp = None
 id_xhttp = None
 for row_id, port, proto, stream_s in cur.execute("SELECT id, port, protocol, stream_settings FROM inbounds WHERE node_id IS NULL ORDER BY id").fetchall():
@@ -775,14 +704,27 @@ for row_id, port, proto, stream_s in cur.execute("SELECT id, port, protocol, str
     elif proto == "vless" and st.get("network") == "xhttp" and (id_xhttp is None or port == 8444):
         id_xhttp = row_id
 
-# Keep the last known location if the lookup fails during an upgrade.
-if emoji_flag == "🌐" and country_name == "Server" and id_tcp is not None:
-    previous = cur.execute("SELECT remark FROM inbounds WHERE id=?", (id_tcp,)).fetchone()[0] or ""
-    flag, _, name = previous[:-2].partition(" ")
-    if previous.endswith(("-1", "-3")) and name and len(flag) == 2 and all("🇦" <= c <= "🇿" for c in flag):
-        emoji_flag, country_name = flag, name
+# Keep the country from the last successful lookup, including pre-1.2.8 names.
+if emoji_flag == "🌐" and country_name == "Server":
+    for iid in (id_xhttp, id_tcp):
+        if iid is None:
+            continue
+        previous = cur.execute("SELECT remark FROM inbounds WHERE id=?", (iid,)).fetchone()[0] or ""
+        flag, _, name = previous[:-2].partition(" ")
+        if previous.endswith(("-1", "-2", "-3")) and name and len(flag) == 2 and all("🇦" <= c <= "🇿" for c in flag):
+            emoji_flag, country_name = flag, name
+            break
 
-sniff_on = {"enabled": True, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
+location = f"{emoji_flag} {country_name}"
+sniffing = json.dumps(SNIFFING, separators=(",", ":"))
+
+# Only move a legacy, automatically named UDP entry if its label would collide
+# with TCP. The panel and Clash require distinct names. Do not remove clients.
+cur.execute(
+    "UPDATE inbounds SET remark=?, sub_sort_index=3 WHERE node_id IS NULL AND protocol='hysteria' "
+    "AND port=443 AND tag='inbound-443' AND remark=? AND sub_sort_index=2",
+    (f"{location}-3", f"{location}-2"),
+)
 
 if id_tcp is not None:
     tcp_st = json.loads(cur.execute("SELECT settings FROM inbounds WHERE id=?", (id_tcp,)).fetchone()[0])
@@ -794,8 +736,10 @@ if id_tcp is not None:
     if tcp_changed:
         cur.execute("UPDATE inbounds SET settings=? WHERE id=?", (json.dumps(tcp_st, indent=2), id_tcp))
     cur.execute("UPDATE client_inbounds SET flow_override='xtls-rprx-vision' WHERE inbound_id=? AND (flow_override IS NULL OR flow_override='')", (id_tcp,))
-    cur.execute("UPDATE inbounds SET remark=?, sub_sort_index=3, sniffing=? WHERE id=?", (f"{emoji_flag} {country_name}-3", json.dumps(sniff_on, separators=(',', ':')), id_tcp))
-    upsert_host(id_tcp, "tcp-reality", reality_domain, 443, "same", "firefox", "[]")
+    cur.execute("UPDATE inbounds SET remark=?, sub_sort_index=2, enable=1, sniffing=? WHERE id=?", (f"{location}-2", sniffing, id_tcp))
+else:
+    id_tcp = create_inbound(cur, "tcp", location)
+upsert_host(id_tcp, "tcp-reality", reality_domain, 443, "same", "firefox", "[]")
 
 # 3. Convert or create XHTTP Reality (-1)
 if id_xhttp is not None:
@@ -810,62 +754,13 @@ if id_xhttp is not None:
         old_st["sockopt"] = {"acceptProxyProtocol": True}
         new_xhttp_st = old_st
     else:
-        new_xhttp_st = {
-            "network": "xhttp", "security": "reality",
-            "realitySettings": {
-                "show": False, "xver": 0, "target": "127.0.0.1:9444",
-                "serverNames": [xhttp_domain], "privateKey": priv_xhttp,
-                "minClient": "", "maxClient": "", "maxTimediff": 0,
-                "shortIds": short_ids_xhttp,
-                "settings": {"publicKey": pub_xhttp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
-            },
-            "xhttpSettings": {
-                "path": f"/{xhttp_path}", "host": xhttp_domain, "headers": {},
-                "scMaxBufferedPosts": 30, "scMaxEachPostBytes": "1000000",
-                "noSSEHeader": False, "xPaddingBytes": "100-200", "mode": "auto"
-            },
-            "sockopt": {"acceptProxyProtocol": True}
-        }
+        new_xhttp_st = new_stream("xhttp")
     cur.execute(
         "UPDATE inbounds SET remark=?, sub_sort_index=1, enable=1, listen='', port=8444, tag='inbound-8444', stream_settings=?, sniffing=? WHERE id=?",
-        (f"{emoji_flag} {country_name}-1", json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')), id_xhttp)
+        (f"{location}-1", json.dumps(new_xhttp_st, separators=(',', ':')), sniffing, id_xhttp)
     )
 else:
-    new_xhttp_st = {
-        "network": "xhttp", "security": "reality",
-        "realitySettings": {
-            "show": False, "xver": 0, "target": "127.0.0.1:9444",
-            "serverNames": [xhttp_domain], "privateKey": priv_xhttp,
-            "minClient": "", "maxClient": "", "maxTimediff": 0,
-            "shortIds": short_ids_xhttp,
-            "settings": {"publicKey": pub_xhttp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
-        },
-        "xhttpSettings": {
-            "path": f"/{xhttp_path}", "host": xhttp_domain, "headers": {},
-            "scMaxBufferedPosts": 30, "scMaxEachPostBytes": "1000000",
-            "noSSEHeader": False, "xPaddingBytes": "100-200", "mode": "auto"
-        },
-        "sockopt": {"acceptProxyProtocol": True}
-    }
-    cur.execute(
-        "INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing, sub_sort_index) VALUES (1,0,0,0,?,1,0,'',8444,'vless',?,?, 'inbound-8444', ?,1)",
-        (f"{emoji_flag} {country_name}-1", json.dumps({"clients": [], "decryption": "none", "fallbacks": []}, indent=2), json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')))
-    )
-    id_xhttp = cur.lastrowid
-
-# 4. Share the existing VLESS subscriptions on the first Hysteria 2 rollout.
-# A later update must not reattach clients removed from Hysteria in the panel.
-id_hy2, created = ensure_hy2(cur, f"{emoji_flag} {country_name}-2", reality_domain, os.environ["XUI_IP4"])
-if created:
-    vless_ids = {row[0] for row in cur.execute(
-        "SELECT client_id FROM client_inbounds WHERE inbound_id IN (?, ?)", (id_tcp, id_xhttp)
-    )}
-    hy2_clients = [(cid, obj) for cid, obj in client_objs if cid in vless_ids]
-    for cid, obj in hy2_clients:
-        if not (obj["auth"] or "").strip():
-            obj["auth"] = secrets.token_hex(16)
-            cur.execute("UPDATE clients SET auth=? WHERE id=?", (obj["auth"], cid))
-    link_clients(id_hy2, hy2_clients)
+    id_xhttp = create_inbound(cur, "xhttp", location)
 
 link_clients(id_xhttp, client_objs)
 upsert_host(id_xhttp, "xhttp-reality", xhttp_domain, 443, "same", "firefox", "[]")
@@ -873,7 +768,6 @@ upsert_host(id_xhttp, "xhttp-reality", xhttp_domain, 443, "same", "firefox", "[]
 conn.commit()
 conn.close()
 PY
-    msg_ok "Updated VLESS and Hysteria 2 inbounds, preserving existing clients."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -899,7 +793,7 @@ install_panel() {
     install -m 755 "${STAGE_DIR}/x-ui.sh" /usr/bin/x-ui
 
     # Migrate and apply final random credentials + loopback bind BEFORE starting service
-    /usr/local/x-ui/x-ui migrate
+    /usr/local/x-ui/x-ui migrate >/dev/null
     /usr/local/x-ui/x-ui setting \
         -username    "${config_username}" \
         -password    "${config_password}" \
@@ -907,12 +801,11 @@ install_panel() {
         -webBasePath "${panel_path}" \
         -listenIP    "127.0.0.1" \
         -webCert     "/root/cert/${domain}/fullchain.pem" \
-        -webCertKey  "/root/cert/${domain}/privkey.pem"
+        -webCertKey  "/root/cert/${domain}/privkey.pem" >/dev/null
 
     cp -f /usr/local/x-ui/x-ui.service.debian /etc/systemd/system/x-ui.service
     systemctl daemon-reload
     systemctl enable x-ui
-    msg_ok "3x-ui ${PANEL_VERSION} staged and configured (not started yet)."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -921,26 +814,10 @@ install_panel() {
 configure_xui_db() {
     [[ -f "$XUIDB" ]] || { msg_err "x-ui.db not found after migration."; exit 1; }
 
-    local out1 out2 private_key_tcp public_key_tcp private_key_xhttp public_key_xhttp xray_bin
-    xray_bin="/usr/local/x-ui/bin/xray-linux-$(_arch)"
+    local xray_bin="/usr/local/x-ui/bin/xray-linux-$(_arch)"
     [[ -f "$xray_bin" ]] || xray_bin="/usr/local/x-ui/bin/xray-linux-arm"
-    out1=$("$xray_bin" x25519)
-    private_key_tcp=$(echo "$out1" | grep "^PrivateKey:" | awk '{print $2}')
-    public_key_tcp=$(echo "$out1"  | grep "^Password"   | awk '{print $3}')
-    out2=$("$xray_bin" x25519)
-    private_key_xhttp=$(echo "$out2" | grep "^PrivateKey:" | awk '{print $2}')
-    public_key_xhttp=$(echo "$out2"  | grep "^Password"   | awk '{print $3}')
-    [[ -n "$private_key_tcp" && -n "$public_key_tcp" && -n "$private_key_xhttp" && -n "$public_key_xhttp" ]] \
-        || { msg_err "Failed to generate x25519 keys"; exit 1; }
 
-    local shor_tcp shor_xhttp shor_tcp_json shor_xhttp_json
-    shor_tcp=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
-              $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
-    shor_xhttp=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
-                $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
-    shor_tcp_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor_tcp[@]}")
-    shor_xhttp_json=$(printf '["%s","%s","%s","%s","%s","%s","%s","%s"]' "${shor_xhttp[@]}")
-
+    XUI_XRAY_BIN="$xray_bin" \
     XUI_DB_PATH="$XUIDB" \
     XUI_DOMAIN="$domain" \
     XUI_REALITY_DOMAIN="$reality_domain" \
@@ -950,21 +827,14 @@ configure_xui_db() {
     XUI_JSON_PATH="$json_path" \
     XUI_CLASH_PATH="$clash_path" \
     XUI_XHTTP_PATH="$xhttp_path" \
-    XUI_PRIV_TCP="$private_key_tcp" \
-    XUI_PUB_TCP="$public_key_tcp" \
-    XUI_PRIV_XHTTP="$private_key_xhttp" \
-    XUI_PUB_XHTTP="$public_key_xhttp" \
     XUI_EMOJI_FLAG="$emoji_flag" \
     XUI_COUNTRY_NAME="$country_name" \
-    XUI_SHORT_IDS_TCP="$shor_tcp_json" \
-    XUI_SHORT_IDS_XHTTP="$shor_xhttp_json" \
     XUI_STAGE_DIR="$STAGE_DIR" \
-    XUI_IP4="$IP4" \
     python3 -I - <<'PY'
 import os, sqlite3, json, secrets, string, sys
 
-sys.path.insert(0, os.environ["XUI_STAGE_DIR"])
-from hysteria2 import ensure_hy2
+sys.path.insert(0, os.path.join(os.environ["XUI_STAGE_DIR"], "assets"))
+from reality import create_inbound
 
 db_path = os.environ["XUI_DB_PATH"]
 domain = os.environ["XUI_DOMAIN"]
@@ -975,14 +845,8 @@ sub_path = os.environ["XUI_SUB_PATH"]
 json_path = os.environ["XUI_JSON_PATH"]
 clash_path = os.environ["XUI_CLASH_PATH"]
 xhttp_path = os.environ["XUI_XHTTP_PATH"]
-priv_tcp = os.environ["XUI_PRIV_TCP"]
-pub_tcp = os.environ["XUI_PUB_TCP"]
-priv_xhttp = os.environ["XUI_PRIV_XHTTP"]
-pub_xhttp = os.environ["XUI_PUB_XHTTP"]
 emoji_flag = os.environ["XUI_EMOJI_FLAG"]
 country_name = os.environ["XUI_COUNTRY_NAME"]
-short_ids_tcp = json.loads(os.environ["XUI_SHORT_IDS_TCP"])
-short_ids_xhttp = json.loads(os.environ["XUI_SHORT_IDS_XHTTP"])
 stage_dir = os.environ["XUI_STAGE_DIR"]
 
 dns_str = json.dumps(json.load(open(f"{stage_dir}/assets/json/dns.json")), ensure_ascii=False)
@@ -1053,72 +917,9 @@ settings_map = {
 for k, v in settings_map.items():
     set_setting(k, v)
 
-def insert_inbound(index, enable, listen, port, proto, settings_obj, stream_obj, tag, sniffing_obj):
-    cur.execute(
-        """INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing, sub_sort_index)
-           VALUES (1, 0, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (f"{emoji_flag} {country_name}-{index}", enable, listen, port, proto,
-         json.dumps(settings_obj, indent=2),
-         json.dumps(stream_obj, separators=(',', ':')),
-         tag,
-         json.dumps(sniffing_obj, separators=(',', ':')), index)
-    )
-    return cur.lastrowid
-
-sniff_on  = {"enabled": True,  "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
-
-# 1. VLESS XHTTP Reality
-id_xhttp = insert_inbound(
-    1, 1, "", 8444, "vless",
-    {"clients": [], "decryption": "none", "fallbacks": []},
-    {
-        "network": "xhttp",
-        "security": "reality",
-        "realitySettings": {
-            "show": False, "xver": 0, "target": "127.0.0.1:9444",
-            "serverNames": [xhttp_domain],
-            "privateKey": priv_xhttp,
-            "minClient": "", "maxClient": "", "maxTimediff": 0,
-            "shortIds": short_ids_xhttp,
-            "settings": {"publicKey": pub_xhttp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
-        },
-        "xhttpSettings": {
-            "path": f"/{xhttp_path}",
-            "host": xhttp_domain,
-            "headers": {},
-            "scMaxBufferedPosts": 30,
-            "scMaxEachPostBytes": "1000000",
-            "noSSEHeader": False,
-            "xPaddingBytes": "100-200",
-            "mode": "auto"
-        },
-        "sockopt": {"acceptProxyProtocol": True}
-    },
-    "inbound-8444", sniff_on
-)
-
-# 2. Hysteria 2 uses UDP directly, alongside Nginx on TCP 443.
-ensure_hy2(cur, f"{emoji_flag} {country_name}-2", reality_domain, os.environ["XUI_IP4"])
-
-# 3. VLESS TCP Reality is ready to enable from the panel.
-id_tcp = insert_inbound(
-    3, 0, "", 8443, "vless",
-    {"clients": [], "decryption": "none", "fallbacks": []},
-    {
-        "network": "tcp",
-        "security": "reality",
-        "realitySettings": {
-            "show": False, "xver": 0, "target": "127.0.0.1:9443",
-            "serverNames": [reality_domain],
-            "privateKey": priv_tcp,
-            "minClient": "", "maxClient": "", "maxTimediff": 0,
-            "shortIds": short_ids_tcp,
-            "settings": {"publicKey": pub_tcp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
-        },
-        "tcpSettings": {"acceptProxyProtocol": True, "header": {"type": "none"}}
-    },
-    "inbound-8443", sniff_on
-)
+location = f"{emoji_flag} {country_name}"
+id_xhttp = create_inbound(cur, "xhttp", location)
+id_tcp = create_inbound(cur, "tcp", location)
 
 host_cols = [r[1] for r in cur.execute("PRAGMA table_info(hosts)").fetchall()]
 has_gid = "group_id" in host_cols
@@ -1145,7 +946,6 @@ for inb_id, h_rem, addr, port, sec, fp, alpn in hosts_data:
 conn.commit()
 conn.close()
 PY
-    msg_ok "x-ui database configured."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1196,7 +996,7 @@ map \$ssl_preread_server_name \$sni_name {
     default              xray_tcp;
 }
 
-# Keep HTTPS on the shared TLS name working while TCP Reality is switched off.
+# Preserve the web endpoint when TCP Reality is manually disabled in the panel.
 upstream xray_tcp {
     server 127.0.0.1:8443 max_fails=0;
     server unix:/run/3x-ui-pro-tcp-site.sock backup;
@@ -1560,7 +1360,6 @@ EOF
         "/var/www/site-xhttp/index.html" > "$MANIFEST_FILE"
 
     systemctl restart nginx
-    msg_ok "Nginx configured and started."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1571,7 +1370,6 @@ install_clash_sub() {
     mkdir -p "${clash_dir}"
     install -m 644 "${STAGE_DIR}/assets/clash/clash.yaml" "${clash_dir}/clash.yaml.tpl"
     chown -R www-data:www-data "${clash_dir}" 2>/dev/null || true
-    msg_ok "Clash subscription template installed."
 }
 
 install_fake_site() {
@@ -1583,7 +1381,6 @@ install_fake_site() {
     install -m 644 "${STAGE_DIR}/site-tcp.html"   /var/www/site-tcp/index.html
     install -m 644 "${STAGE_DIR}/site-xhttp.html" /var/www/site-xhttp/index.html
     chown -R www-data:www-data /var/www/site-tcp /var/www/site-xhttp 2>/dev/null || true
-    msg_ok "3 distinct cover sites installed."
 }
 
 install_diagnostics() {
@@ -1657,7 +1454,6 @@ EOF
     systemctl daemon-reload
     systemctl enable mtr-backend
     systemctl restart mtr-backend
-    msg_ok "Network diagnostics and subscription backend installed."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1724,7 +1520,6 @@ setup_firewall() {
     ufw allow 22/tcp  >/dev/null
     ufw allow 80/tcp  >/dev/null
     ufw allow 443/tcp >/dev/null
-    ufw allow 443/udp >/dev/null
     if ufw status | grep -q "Status: active"; then
         ufw reload >/dev/null
     else
@@ -1795,15 +1590,14 @@ if not is_update:
     assert inbounds_res.get("success") is True, "Failed to fetch inbounds"
     panel_states = {(i["protocol"], i["port"]): bool(i["enable"]) for i in inbounds_res["obj"]}
     assert panel_states.get(("vless", 8444)) is True, "XHTTP missing or disabled"
-    assert panel_states.get(("hysteria", 443)) is True, "Hysteria 2 missing or disabled"
-    assert panel_states.get(("vless", 8443)) is False, "TCP Reality should start disabled"
+    assert panel_states.get(("vless", 8443)) is True, "TCP Reality missing or disabled"
 
 with sqlite3.connect(os.environ["XUI_DB_PATH"]) as conn:
     rows = conn.execute(
         "SELECT protocol, port, stream_settings, remark, sub_sort_index, enable FROM inbounds "
-        "WHERE node_id IS NULL AND protocol IN ('vless', 'hysteria') AND port IN (8443, 8444, 443) ORDER BY id"
+        "WHERE node_id IS NULL AND protocol='vless' AND port IN (8443, 8444) ORDER BY id"
     ).fetchall()
-    expected = [("vless", 8444, "xhttp"), ("hysteria", 443, "hysteria"), ("vless", 8443, "tcp")]
+    expected = [("vless", 8444, "xhttp"), ("vless", 8443, "tcp")]
     actual = {(proto, port, json.loads(stream)["network"]): (name, idx, enabled)
               for proto, port, stream, name, idx, enabled in rows}
     if not is_update:
@@ -1812,10 +1606,7 @@ with sqlite3.connect(os.environ["XUI_DB_PATH"]) as conn:
         assert key in actual, f"Missing inbound: {key}"
         name, sort_index, enabled = actual[key]
         assert sort_index == index and name.endswith(f"-{index}"), f"Incorrect inbound order: {key}"
-        if index != 3:
-            assert enabled, f"Disabled inbound: {key}"
-        elif not is_update:
-            assert not enabled, "TCP Reality must start disabled"
+        assert enabled, f"Disabled inbound: {key}"
 
 # 3. Verify subscription endpoints through Nginx do not 502 (expect 200 or 404 from x-ui, never 502)
 for p in (sub_path, json_path):
@@ -1826,57 +1617,83 @@ for p in (sub_path, json_path):
     assert code in (200, 404), f"Unexpected HTTP {code} from https://{domain}/{p}/"
 
 PY
-    if ! ss -H -lunp 'sport = :443' | grep -q '"xray-linux-'; then
-        msg_err "Xray is not listening on UDP port 443 for Hysteria 2."
-        exit 1
-    fi
-    msg_ok "Post-install verification passed: panel, VLESS TCP/XHTTP, Hysteria 2 (UDP 443), Nginx, mtr-backend."
+    for port in 8444 8443; do
+        if ! ss -H -ltnp "sport = :$port" | grep '"xray-linux-' >/dev/null; then
+            msg_err "Xray is not listening on TCP port $port."
+            exit 1
+        fi
+    done
+}
+
+install_login_screen() {
+    install -D -o root -g root -m 700 "$STAGE_DIR/assets/panel-screen.py" "$PANEL_SCREEN"
+    cat > "$STAGE_DIR/login.sh" <<'LOGIN'
+# Only interactive root logins with a terminal. No output for commands or file transfers.
+case $- in
+    *i*)
+        if [ -t 0 ] && [ -t 1 ] && [ "$(id -u)" = 0 ] && [ -z "${SUDO_USER:-}" ] && [ -z "${SSH_ORIGINAL_COMMAND:-}" ]; then
+            /usr/local/sbin/3x-ui-screen 2>/dev/null || true
+        fi
+        ;;
+esac
+LOGIN
+    install -D -o root -g root -m 644 "$STAGE_DIR/login.sh" "$LOGIN_HOOK"
 }
 
 show_results() {
-    clear || true
-    printf '0\n' | x-ui | grep --color=never -i ':' || true
-    msg_inf "────────────────────────────────────────────────────────────────────────────────"
-    msg_inf "X-UI Panel:        https://${domain}/${panel_path}/"
-    if [[ "${UPDATE}" == "y" ]]; then
-        echo -e "Credentials:       Preserved (existing username & password unchanged)"
+    if [[ "$UPDATE" == "y" ]]; then
+        "$PANEL_SCREEN" --setup
     else
-        echo -e "Username:          ${config_username}"
-        echo -e "Password:          ${config_password}"
+        if ! printf '%s' "$config_password" | "$PANEL_SCREEN" --store; then
+            msg_err "Could not save credentials. Run $PANEL_SCREEN --remember after saving the password."
+            if [[ -t 1 ]]; then
+                printf 'X-UI Panel:   https://%s/%s/\nUsername:     %s\nPassword:     %s\nDiagnostics:  https://%s/%s/diag\nPlease save this screen!\n' \
+                    "$domain" "$panel_path" "$config_username" "$config_password" "$domain" "$panel_path"
+            fi
+            return 1
+        fi
+        unset config_password
     fi
-    msg_inf "────────────────────────────────────────────────────────────────────────────────"
-    msg_inf "Inbound order:    XHTTP -1, Hysteria 2 -2, TCP Reality -3"
-    if [[ "$UPDATE" != "y" ]]; then
-        msg_inf "TCP Reality:       Disabled. Enable port 8443 in the 3x-ui Inbounds page when needed."
+    if [[ -t 1 ]]; then
+        printf '\033[2J\033[H'
+        "$PANEL_SCREEN"
     fi
-    msg_inf "Subscription Base: https://${domain}/${sub_path}/<subId>"
-    msg_inf "JSON Endpoint:     https://${domain}/${json_path}/<subId>"
-    msg_inf "Diagnostics:       https://${domain}/${panel_path}/diag"
-    msg_inf "────────────────────────────────────────────────────────────────────────────────"
-    msg_inf "Please save this screen!"
 }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# MAIN
-# ─────────────────────────────────────────────────────────────────────────────
+prepare_system() {
+    install_packages
+    /usr/bin/python3 -I -c 'import bcrypt, yaml'
+    test -x /usr/bin/systemd-creds
+    get_server_ip
+}
+
+setup_web() {
+    configure_nginx
+    install_clash_sub
+    install_fake_site
+}
+
+setup_network() {
+    tune_system
+    setup_cron
+    setup_firewall
+}
+
+start_services() {
+    systemctl start x-ui
+    sleep 2
+    verify_installation
+}
+
 main() {
-    if [[ "${UPDATE}" == "y" ]]; then
-        install_packages
-        get_server_ip
-        load_existing_state_for_update
-        stage_downloads
-        get_ssl_certs
-        backup_existing_state
-        update_panel_preserve_db
-        update_xui_db_preserve_clients
-    else
+    if [[ "$UPDATE" != "y" ]]; then
         validate_domains
-        install_packages
-        get_server_ip
-
-        # Allocate 3 unique ports & random credentials AFTER netcat/python3 are installed
+    fi
+    run_step "Required packages ready" prepare_system
+    if [[ "$UPDATE" == "y" ]]; then
+        run_step "Panel settings loaded" load_existing_state_for_update
+    else
         read -r sub_port panel_port mtr_backend_port < <(allocate_three_ports)
-
         sub_path=$(gen_random_string 10)
         json_path=$(gen_random_string 10)
         clash_path=$(gen_random_string 16)
@@ -1886,25 +1703,25 @@ main() {
         config_password=$(gen_random_string 12)
         diag_path="/net-$(gen_random_string 12)/"
         diag_token=$(gen_random_string 16)
-
-        stage_downloads
-        get_ssl_certs
-        backup_existing_state
-        install_panel
-        configure_xui_db
     fi
 
-    configure_nginx
-    install_clash_sub
-    install_fake_site
-    install_diagnostics
-    tune_system
-    setup_cron
-    setup_firewall
-
-    systemctl start x-ui
-    sleep 2
-    verify_installation
+    run_step "Downloads verified" stage_downloads
+    run_step "TLS certificates verified" get_ssl_certs
+    if [[ -f "$XUIDB" || -f "/etc/nginx/sites-available/${domain}" ]]; then
+        run_step "Backup created" backup_existing_state
+    fi
+    if [[ "$UPDATE" == "y" ]]; then
+        run_step "3x-ui updated" update_panel_preserve_db
+        run_step "XHTTP and TCP Reality updated" update_xui_db_preserve_clients
+    else
+        run_step "3x-ui installed" install_panel
+        run_step "XHTTP and TCP Reality enabled" configure_xui_db
+    fi
+    run_step "Nginx and subscriptions configured" setup_web
+    run_step "Diagnostics configured" install_diagnostics
+    run_step "Network, firewall and certificate renewal configured" setup_network
+    run_step "Services started and verified" start_services
+    run_step "Root login screen installed" install_login_screen
     show_results
 }
 

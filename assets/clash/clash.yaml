@@ -130,8 +130,8 @@ dns:
       - "https://1.1.1.1/dns-query#YouTube"
       - "https://8.8.8.8/dns-query#YouTube"
     "rule-set:telegram-domains":
-      - "https://1.1.1.1/dns-query#Telegram"
-      - "https://8.8.8.8/dns-query#Telegram"
+      - "https://1.1.1.1/dns-query#VPN"
+      - "https://8.8.8.8/dns-query#VPN"
     "rule-set:sociallib-domains":
       - "https://1.1.1.1/dns-query#VPN"
       - "https://8.8.8.8/dns-query#VPN"
@@ -165,12 +165,6 @@ ${PROXY_NAMES_BLOCK}
     type: select
     empty-fallback: REJECT
     proxies:
-${PROXY_NAMES_BLOCK}
-  - name: Telegram
-    type: select
-    empty-fallback: REJECT
-    proxies:
-      - VPN
 ${PROXY_NAMES_BLOCK}
 
 rule-providers:
@@ -1191,11 +1185,11 @@ rules:
   - "AND,((NETWORK,udp),(DST-PORT,50000-65535),(RULE-SET,discord-voiceips,no-resolve)),Discord"
   - "AND,((NETWORK,udp),(DST-PORT,50000-65535),(RULE-SET,discord-voiceips,no-resolve)),REJECT"
 
-  - "PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$,Telegram"
+  - "PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$,VPN"
   - "AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$)),REJECT"
-  - "RULE-SET,telegram-domains,Telegram"
+  - "RULE-SET,telegram-domains,VPN"
   - "AND,((NETWORK,udp),(RULE-SET,telegram-domains)),REJECT"
-  - "RULE-SET,telegram-ips,Telegram,no-resolve"
+  - "RULE-SET,telegram-ips,VPN,no-resolve"
   - "AND,((NETWORK,udp),(RULE-SET,telegram-ips,no-resolve)),REJECT"
 
   - "RULE-SET,force-vpn-domains,VPN"

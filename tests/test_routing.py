@@ -94,10 +94,15 @@ class RoutingTest(unittest.TestCase):
 
     def test_manual_groups_and_voice_priority(self):
         groups = CLASH["proxy-groups"]
-        self.assertEqual({g["name"] for g in groups}, {"VPN", "Discord", "Telegram", "YouTube"})
+        self.assertEqual({g["name"] for g in groups}, {"VPN", "Discord", "YouTube"})
         self.assertTrue(all(g["type"] == "select" and "local" in g["proxies"] for g in groups))
         rules = CLASH["rules"]
         self.assertEqual(rules[-1], "MATCH,DIRECT")
+        self.assertIn("RULE-SET,telegram-domains,VPN", rules)
+        self.assertIn("RULE-SET,telegram-ips,VPN,no-resolve", rules)
+        self.assertTrue(any("ayugram" in r and r.endswith(",VPN") for r in rules))
+        self.assertTrue(all(s.endswith("#VPN") for s in CLASH["dns"]["nameserver-policy"]["rule-set:telegram-domains"]))
+        self.assertNotIn("Telegram", TEMPLATE)
         voice = [r for r in rules if "discord-voiceips" in r and r.endswith(",Discord")]
         self.assertEqual(len(voice), 2)
         for rule in voice:
