@@ -61,10 +61,11 @@ usage() {
     cat <<EOF
 Usage: $0 [options]
   -subdomain <domain>         Primary domain (panel and subscriptions)
-  -reality_domain <domain>    Separate domain for VLESS TCP Reality camouflage
+  -reality_domain <domain>    TCP Reality domain and Hysteria 2 TLS name (UDP 443)
   -xhttp_domain <domain>      Separate domain for VLESS XHTTP Reality camouflage
   -version <tag>              3x-ui release tag (default: ${PANEL_VERSION})
   -github_ref <ref>           Installer repository ref/tag (default: ${GITHUB_REF})
+  -update y                   Upgrade an existing installation, preserving clients
   -force y|n                  Overwrite existing x-ui/nginx configs on fresh install (backs up first)
   -uninstall y                Uninstall 3x-ui and installer-managed configs only
   -h, --help                  Show this help
@@ -272,7 +273,7 @@ install_packages() {
     if [[ ${INSTALL} == "y" ]]; then
         $Pak -y update
         $Pak -y install curl wget jq bash sudo nginx-full certbot python3-certbot-nginx \
-            sqlite3 ufw netcat-openbsd mtr python3 python3-yaml openssl libcap2-bin ca-certificates
+            sqlite3 ufw iproute2 netcat-openbsd mtr python3 python3-yaml openssl libcap2-bin ca-certificates
         systemctl daemon-reload
         systemctl enable nginx
     fi
@@ -281,7 +282,19 @@ install_packages() {
 get_server_ip() {
     IP4_REGEX="^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$"
     IP4=$(ip route get 8.8.8.8 2>&1 | grep -Po -- 'src \K\S*' || true)
-    [[ $IP4 =~ $IP4_REGEX ]] || IP4=$(curl -fsS ipv4.icanhazip.com | tr -d '[:space:]')
+    [[ $IP4 =~ $IP4_REGEX ]] || IP4=$(curl -fsS https://ipv4.icanhazip.com | tr -d '[:space:]')
+}
+
+# Look up the server once so every inbound uses the same flag and country.
+detect_location() {
+    local geo_json
+    geo_json=$(curl -fsS --max-time 10 https://ipwho.is/ 2>/dev/null || true)
+    emoji_flag=$(jq -r '.flag.emoji // empty' <<< "$geo_json" 2>/dev/null || true)
+    country_name=$(jq -r '.country // empty' <<< "$geo_json" 2>/dev/null || true)
+    if [[ -z "$emoji_flag" || -z "$country_name" ]]; then
+        emoji_flag="🌐"
+        country_name="Server"
+    fi
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -289,6 +302,8 @@ get_server_ip() {
 # ─────────────────────────────────────────────────────────────────────────────
 stage_downloads() {
     STAGE_DIR=$(mktemp -d /tmp/xui-install.XXXXXX)
+    prepare_hysteria2
+    detect_location
     local arch tag_version tar_url tar_sha="" sh_url
     arch=$(_arch)
     tag_version="v${PANEL_VERSION#v}"
@@ -331,6 +346,84 @@ stage_downloads() {
     curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${s_tcp}/index.html"   -o "${STAGE_DIR}/site-tcp.html"
     curl -fsSL "${GITHUB_RAW}/assets/fake-sites/${s_xhttp}/index.html" -o "${STAGE_DIR}/site-xhttp.html"
     msg_ok "All downloads verified (cover sites: ${s_panel}, ${s_tcp}, ${s_xhttp})."
+}
+
+# Keep the installer self-contained. Both DB paths import this helper inside
+# their existing transaction. Check for conflicts before stopping any service.
+prepare_hysteria2() {
+    cat > "${STAGE_DIR}/hysteria2.py" <<'PY'
+import ipaddress
+import json
+import sqlite3
+import subprocess
+import sys
+
+
+def existing_hy2(cur, domain):
+    rows = cur.execute(
+        "SELECT id, port, tag, protocol, settings, stream_settings FROM inbounds "
+        "WHERE node_id IS NULL AND (port=443 OR tag='inbound-443')"
+    ).fetchall()
+    if not rows:
+        return None
+    if len(rows) == 1:
+        iid, port, tag, proto, settings, stream = rows[0]
+        if port == 443 and tag == "inbound-443" and proto == "hysteria":
+            st = json.loads(stream)
+            if (json.loads(settings).get("version") == 2 and st.get("network") == "hysteria"
+                    and st.get("hysteriaSettings", {}).get("version") == 2
+                    and st.get("security") == "tls" and st.get("tlsSettings", {}).get("serverName") == domain):
+                return iid
+    raise SystemExit("Port 443 or tag inbound-443 belongs to another inbound. Check 3x-ui before updating.")
+
+
+def ensure_hy2(cur, remark, domain, ip):
+    iid = existing_hy2(cur, domain)
+    if iid is not None:
+        # Preserve panel edits, credentials, counters and explicit client assignments.
+        cur.execute("UPDATE inbounds SET remark=? WHERE id=?", (remark, iid))
+        return iid, False
+
+    cert_dir = f"/etc/letsencrypt/live/{domain}"
+    stream = {
+        "network": "hysteria", "security": "tls",
+        "hysteriaSettings": {"version": 2, "udpIdleTimeout": 60},
+        "tlsSettings": {
+            "serverName": domain, "alpn": ["h3"], "minVersion": "1.3", "maxVersion": "1.3",
+            "rejectUnknownSni": True,
+            "certificates": [{
+                "certificateFile": f"{cert_dir}/fullchain.pem", "keyFile": f"{cert_dir}/privkey.pem",
+                "oneTimeLoading": False, "usage": "encipherment", "buildChain": False,
+            }],
+            "settings": {"serverName": domain, "allowInsecure": False},
+        },
+    }
+    # A private source IP behind NAT is not a usable subscription endpoint.
+    try:
+        address = ip if ipaddress.IPv4Address(ip).is_global else domain
+    except ipaddress.AddressValueError:
+        address = domain
+    cur.execute(
+        """INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen,
+           port, protocol, settings, stream_settings, tag, sniffing, sub_sort_index, share_addr_strategy, share_addr)
+           VALUES (1,0,0,0,?,1,0,'0.0.0.0',443,'hysteria',?,?,'inbound-443',?,2,'custom',?)""",
+        (remark, json.dumps({"version": 2, "clients": []}), json.dumps(stream),
+         json.dumps({"enabled": False}), address)
+    )
+    return cur.lastrowid, True
+
+
+if __name__ == "__main__":
+    db_path, update, domain = sys.argv[1:]
+    existing = None
+    if update == "y":
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as db:
+            existing = existing_hy2(db.cursor(), domain)
+    sockets = subprocess.check_output(["ss", "-H", "-lunp", "sport = :443"], text=True)
+    if any(existing is None or '"xray-linux-' not in line for line in sockets.splitlines()):
+        raise SystemExit("UDP port 443 is already in use. Hysteria 2 needs this port.")
+PY
+    python3 "${STAGE_DIR}/hysteria2.py" "$XUIDB" "$UPDATE" "$reality_domain"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -544,13 +637,6 @@ update_xui_db_preserve_clients() {
     public_key_xhttp=$(echo "$out2"  | grep "^Password"   | awk '{print $3}')
     [[ -n "$private_key_xhttp" && -n "$public_key_xhttp" ]] || { msg_err "Failed to generate x25519 keys"; exit 1; }
 
-    local geo_json emoji_flag country_name
-    geo_json=$(LC_ALL=en_US.UTF-8 curl -s --max-time 10 https://ipwho.is/ 2>/dev/null || true)
-    emoji_flag=$(echo "$geo_json" | jq -r '.flag.emoji // empty' 2>/dev/null || true)
-    country_name=$(echo "$geo_json" | jq -r '.country // empty' 2>/dev/null || true)
-    [[ -z "$emoji_flag" || "$emoji_flag" == "null" ]] && emoji_flag="🌐"
-    [[ -z "$country_name" || "$country_name" == "null" ]] && country_name="Server"
-
     local shor_xhttp shor_xhttp_json
     shor_xhttp=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
                 $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
@@ -571,8 +657,12 @@ update_xui_db_preserve_clients() {
     XUI_COUNTRY_NAME="$country_name" \
     XUI_SHORT_IDS_XHTTP="$shor_xhttp_json" \
     XUI_STAGE_DIR="$STAGE_DIR" \
-    python3 - <<'PY'
-import os, sqlite3, json, secrets, string, time
+    XUI_IP4="$IP4" \
+    python3 -I - <<'PY'
+import os, sqlite3, json, secrets, string, sys, time
+
+sys.path.insert(0, os.environ["XUI_STAGE_DIR"])
+from hysteria2 import ensure_hy2
 
 db_path = os.environ["XUI_DB_PATH"]
 domain = os.environ["XUI_DOMAIN"]
@@ -633,28 +723,26 @@ clients_rows = cur.execute("SELECT id, email, sub_id, uuid, password, auth, limi
 client_objs = []
 for r in clients_rows:
     cid, email, sub_id, uuid, pwd, auth, limit_ip, total_gb, exp, enable, tg_id, reset, rday, rwk, rmax, trst, tday, c_at = r
-    client_objs.append({
+    client_objs.append((cid, {
         "auth": auth, "comment": "", "created_at": c_at, "email": email,
         "enable": bool(enable), "expiryTime": exp, "id": uuid, "limitIp": limit_ip,
         "password": pwd, "reset": reset, "resetDay": rday, "resetMax": rmax,
         "resetWeekday": rwk, "security": "auto", "subId": sub_id, "tgId": tg_id,
         "totalGB": total_gb, "trafficReset": trst, "trafficResetDay": tday, "updated_at": now_ms
-    })
+    }))
 
-def link_all_clients(inb_id, flow_override=""):
+def link_clients(inb_id, client_pairs):
     st = json.loads(cur.execute("SELECT settings FROM inbounds WHERE id=?", (inb_id,)).fetchone()[0])
     existing_emails = {c.get("email") for c in st.get("clients", [])}
     changed = False
-    for c_obj in client_objs:
+    for cid, c_obj in client_pairs:
         if c_obj["email"] not in existing_emails:
             st.setdefault("clients", []).append(c_obj)
             changed = True
+        cur.execute("INSERT OR IGNORE INTO client_inbounds (client_id, inbound_id, flow_override, created_at) VALUES (?, ?, '', ?)",
+                    (cid, inb_id, now_ms))
     if changed:
         cur.execute("UPDATE inbounds SET settings=? WHERE id=?", (json.dumps(st, indent=2), inb_id))
-    for r in clients_rows:
-        cid = r[0]
-        if not cur.execute("SELECT 1 FROM client_inbounds WHERE client_id=? AND inbound_id=?", (cid, inb_id)).fetchone():
-            cur.execute("INSERT INTO client_inbounds (client_id, inbound_id, flow_override, created_at) VALUES (?, ?, ?, ?)", (cid, inb_id, flow_override, now_ms))
 
 def gid():
     return ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(16))
@@ -686,6 +774,13 @@ for row_id, port, proto, stream_s in cur.execute("SELECT id, port, protocol, str
         id_tcp = row_id
     elif proto == "vless" and st.get("network") == "xhttp":
         id_xhttp = row_id
+
+# Keep the last known location if the lookup fails during an upgrade.
+if emoji_flag == "🌐" and country_name == "Server" and id_tcp is not None:
+    previous = cur.execute("SELECT remark FROM inbounds WHERE id=?", (id_tcp,)).fetchone()[0] or ""
+    flag, _, name = previous[:-2].partition(" ")
+    if previous.endswith("-1") and name and len(flag) == 2 and all("🇦" <= c <= "🇿" for c in flag):
+        emoji_flag, country_name = flag, name
 
 sniff_on = {"enabled": True, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
 
@@ -758,13 +853,27 @@ else:
     )
     id_xhttp = cur.lastrowid
 
-link_all_clients(id_xhttp, "")
+# 4. Share the existing VLESS subscriptions on the first Hysteria 2 rollout.
+# A later update must not reattach clients removed from Hysteria in the panel.
+id_hy2, created = ensure_hy2(cur, f"{emoji_flag} {country_name}-3", reality_domain, os.environ["XUI_IP4"])
+if created:
+    vless_ids = {row[0] for row in cur.execute(
+        "SELECT client_id FROM client_inbounds WHERE inbound_id IN (?, ?)", (id_tcp, id_xhttp)
+    )}
+    hy2_clients = [(cid, obj) for cid, obj in client_objs if cid in vless_ids]
+    for cid, obj in hy2_clients:
+        if not (obj["auth"] or "").strip():
+            obj["auth"] = secrets.token_hex(16)
+            cur.execute("UPDATE clients SET auth=? WHERE id=?", (obj["auth"], cid))
+    link_clients(id_hy2, hy2_clients)
+
+link_clients(id_xhttp, client_objs)
 upsert_host(id_xhttp, "xhttp-reality", xhttp_domain, 443, "same", "firefox", "[]")
 
 conn.commit()
 conn.close()
 PY
-    msg_ok "Updated DB preserving existing clients and TCP Reality."
+    msg_ok "Updated VLESS and Hysteria 2 inbounds, preserving existing clients."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -824,13 +933,6 @@ configure_xui_db() {
     [[ -n "$private_key_tcp" && -n "$public_key_tcp" && -n "$private_key_xhttp" && -n "$public_key_xhttp" ]] \
         || { msg_err "Failed to generate x25519 keys"; exit 1; }
 
-    local geo_json emoji_flag country_name
-    geo_json=$(LC_ALL=en_US.UTF-8 curl -s --max-time 10 https://ipwho.is/ 2>/dev/null || true)
-    emoji_flag=$(echo "$geo_json" | jq -r '.flag.emoji // empty' 2>/dev/null || true)
-    country_name=$(echo "$geo_json" | jq -r '.country // empty' 2>/dev/null || true)
-    [[ -z "$emoji_flag" || "$emoji_flag" == "null" ]] && emoji_flag="🌐"
-    [[ -z "$country_name" || "$country_name" == "null" ]] && country_name="Server"
-
     local shor_tcp shor_xhttp shor_tcp_json shor_xhttp_json
     shor_tcp=($(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) \
               $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8) $(openssl rand -hex 8))
@@ -857,8 +959,12 @@ configure_xui_db() {
     XUI_SHORT_IDS_TCP="$shor_tcp_json" \
     XUI_SHORT_IDS_XHTTP="$shor_xhttp_json" \
     XUI_STAGE_DIR="$STAGE_DIR" \
-    python3 - <<'PY'
-import os, sqlite3, json, secrets, string
+    XUI_IP4="$IP4" \
+    python3 -I - <<'PY'
+import os, sqlite3, json, secrets, string, sys
+
+sys.path.insert(0, os.environ["XUI_STAGE_DIR"])
+from hysteria2 import ensure_hy2
 
 db_path = os.environ["XUI_DB_PATH"]
 domain = os.environ["XUI_DOMAIN"]
@@ -1010,6 +1116,9 @@ id_xhttp = insert_inbound(
     },
     "inbound-8444", sniff_on
 )
+
+# 3. Hysteria 2 uses UDP directly, alongside Nginx on TCP 443.
+ensure_hy2(cur, f"{emoji_flag} {country_name}-3", reality_domain, os.environ["XUI_IP4"])
 
 host_cols = [r[1] for r in cur.execute("PRAGMA table_info(hosts)").fetchall()]
 has_gid = "group_id" in host_cols
@@ -1610,6 +1719,7 @@ setup_firewall() {
     ufw allow 22/tcp  >/dev/null
     ufw allow 80/tcp  >/dev/null
     ufw allow 443/tcp >/dev/null
+    ufw allow 443/udp >/dev/null
     if ufw status | grep -q "Status: active"; then
         ufw reload >/dev/null
     else
@@ -1677,11 +1787,17 @@ if not is_update:
     login_res = json.loads(opener.open(login_req, timeout=10).read().decode())
     assert login_res.get("success") is True, f"Panel login failed: {login_res}"
     inbounds_res = json.loads(opener.open(f"{base}/panel/api/inbounds/list", timeout=10).read().decode())
-    assert inbounds_res.get("success") is True and len(inbounds_res.get("obj", [])) == 3, f"Unexpected inbounds: {inbounds_res}"
-else:
-    conn = sqlite3.connect(os.environ["XUI_DB_PATH"])
-    cnt = conn.execute("SELECT COUNT(*) FROM inbounds WHERE enable=1").fetchone()[0]
-    assert cnt == 3, f"Expected 3 enabled inbounds after update, got {cnt}"
+    assert inbounds_res.get("success") is True, "Failed to fetch inbounds"
+    assert any(i["protocol"] == "hysteria" and i["port"] == 443 and i["enable"]
+               for i in inbounds_res["obj"]), "Hysteria 2 missing from panel"
+
+with sqlite3.connect(os.environ["XUI_DB_PATH"]) as conn:
+    enabled = {(proto, port, json.loads(stream)["network"]) for proto, port, stream in conn.execute(
+        "SELECT protocol, port, stream_settings FROM inbounds WHERE enable=1 AND node_id IS NULL "
+        "AND protocol IN ('vless', 'hysteria') AND port IN (8443, 8444, 443)"
+    )}
+    required = {("vless", 8443, "tcp"), ("vless", 8444, "xhttp"), ("hysteria", 443, "hysteria")}
+    assert required <= enabled, f"Missing enabled inbounds: {required - enabled}"
 
 # 3. Verify subscription endpoints through Nginx do not 502 (expect 200 or 404 from x-ui, never 502)
 for p in (sub_path, json_path):
@@ -1691,8 +1807,12 @@ for p in (sub_path, json_path):
         code = e.code
     assert code in (200, 404), f"Unexpected HTTP {code} from https://{domain}/{p}/"
 
-print("Post-install verification passed: panel, 3 inbounds, Nginx proxy, mtr-backend OK")
 PY
+    if ! ss -H -lunp 'sport = :443' | grep -q '"xray-linux-'; then
+        msg_err "Xray is not listening on UDP port 443 for Hysteria 2."
+        exit 1
+    fi
+    msg_ok "Post-install verification passed: panel, VLESS TCP/XHTTP, Hysteria 2 (UDP 443), Nginx, mtr-backend."
 }
 
 show_results() {
