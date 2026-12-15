@@ -7,6 +7,8 @@ Never runs mtr to arbitrary hosts.
 """
 
 import argparse
+import http.client
+import socket
 import ssl
 import urllib.request
 import yaml
@@ -151,6 +153,80 @@ def run_mtr(target_ip: str, count: int) -> dict:
 
 SUB_PORT = 25696
 CLASH_PATH = "543te6ebszq3wxop"
+SUB_HOST = ""
+JSON_ROUTES = {}
+MAX_PROFILE_BYTES = 16 * 1024 * 1024
+
+
+def apply_xray_routing(payload: bytes) -> bytes:
+    """3x-ui prepends subJsonRules but leaves its built-in AsIs strategy in place."""
+    try:
+        data = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return payload  # The panel may return a text notice instead of JSON.
+    changed = False
+    for profile in data if isinstance(data, list) else [data]:
+        if not isinstance(profile, dict):
+            continue
+        route = profile.get("routing")
+        if not isinstance(route, dict) or route.get("domainStrategy") != "AsIs" or route.get("balancers"):
+            continue
+        rules = route.get("rules")
+        outbounds = profile.get("outbounds")
+        inbounds = profile.get("inbounds")
+        # Leave panel notices, external links and custom/balanced profiles alone.
+        if (not isinstance(rules, list) or not rules
+                or rules[-1] != {"type": "field", "network": "tcp,udp", "outboundTag": "proxy"}
+                or not isinstance(outbounds, list) or not isinstance(inbounds, list)
+                or [o.get("tag") if isinstance(o, dict) else None for o in outbounds]
+                != ["proxy", "direct", "block"]):
+            continue
+        socks = [i["tag"] for i in inbounds
+                 if isinstance(i, dict) and i.get("protocol") == "socks" and i.get("tag")]
+        if not socks:
+            continue
+        route["domainStrategy"] = "IPOnDemand"
+        rules.insert(0, {"type": "field", "inboundTag": socks, "network": "udp",
+                         "port": "53", "outboundTag": "dns-out"})
+        outbounds.append({"protocol": "dns", "tag": "dns-out"})
+        changed = True
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode() if changed else payload
+
+
+class PanelConnection(http.client.HTTPSConnection):
+    """Dial only the local panel, verifying the certificate for the configured domain."""
+    def connect(self):
+        raw = socket.create_connection(("127.0.0.1", self.port), timeout=self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except Exception:
+            raw.close()
+            raise
+
+
+def read_subscription(method, target, headers):
+    # Keep the original route, query, UA and device headers: 3x-ui still decides access.
+    forwarded = {key: headers[key] for key in (
+        "User-Agent", "Accept", "Accept-Language", "X-Real-IP", "X-Forwarded-For",
+        "X-Forwarded-Proto", "X-HWID", "X-Device-OS", "X-Ver-OS", "X-Device-Model"
+    ) if key in headers}
+    forwarded.update({"Host": SUB_HOST, "Accept-Encoding": "identity"})
+    conn = PanelConnection(SUB_HOST, SUB_PORT, timeout=10, context=ssl.create_default_context())
+    try:
+        conn.request(method, target, headers=forwarded)
+        with conn.getresponse() as res:
+            body = res.read(MAX_PROFILE_BYTES + 1)
+            if len(body) > MAX_PROFILE_BYTES:
+                raise ValueError("Oversized subscription")
+            mime = res.headers.get_content_type()
+            if (method == "GET" and res.status == 200 and mime in ("application/json", "text/plain")
+                    and body.lstrip().startswith((b"{", b"["))):
+                body = apply_xray_routing(body)
+            omit = {"connection", "transfer-encoding", "keep-alive", "content-length",
+                    "server", "date", "etag", "content-md5", "subscription-userinfo"}
+            return res.status, [(k, v) for k, v in res.getheaders() if k.lower() not in omit], body
+    finally:
+        conn.close()
 
 
 def fetch_clash_proxies(sub_id: str) -> tuple[list[dict], dict[str, str]]:
@@ -282,8 +358,40 @@ class Handler(BaseHTTPRequestHandler):
             received += len(chunk)
         return received
 
+    def _xray(self, parsed):
+        route, _, sub_id = parsed.path.removeprefix("/api/xray/").partition("/")
+        if route not in JSON_ROUTES or not re.fullmatch(r"[a-zA-Z0-9_-]+", sub_id):
+            self.send_error(404)
+            return
+        target = "/" + JSON_ROUTES[route] + "/" + sub_id
+        if parsed.query:
+            target += "?" + parsed.query
+        try:
+            status, headers, body = read_subscription(self.command, target, self.headers)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            log.error("JSON subscription failed: %s", type(exc).__name__)
+            self.send_error(502)
+            return
+        self.send_response(status)
+        for key, value in headers:
+            self.send_header(key, value)
+        if self.command == "GET":
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command == "GET":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/xray/"):
+            return self._xray(parsed)
+        self.send_error(405)
+
     def do_GET(self):
         parsed = urlparse(self.path)
+
+        if parsed.path.startswith("/api/xray/"):
+            return self._xray(parsed)
 
         if parsed.path == "/health":
             self._send_json(200, {"ok": True})
@@ -391,11 +499,14 @@ class Handler(BaseHTTPRequestHandler):
 # ── Entry point ────────────────────────────────────────────────────────────────
 
 def main():
-    global SUB_PORT, CLASH_PATH
+    global SUB_PORT, CLASH_PATH, SUB_HOST, JSON_ROUTES
     parser = argparse.ArgumentParser(description="MTR diagnostics backend")
     parser.add_argument("--port", type=int, default=18080, help="Listen port (127.0.0.1 only)")
     parser.add_argument("--sub-port", type=int, default=25696, help="Local 3x-ui subscription port")
     parser.add_argument("--clash-path", type=str, default="543te6ebszq3wxop", help="Local 3x-ui subClashPath")
+    parser.add_argument("--sub-host")
+    parser.add_argument("--sub-path")
+    parser.add_argument("--json-path")
     args = parser.parse_args()
 
     if not (1024 <= args.port <= 65535):
@@ -405,6 +516,9 @@ def main():
 
     SUB_PORT = args.sub_port
     CLASH_PATH = args.clash_path
+    if args.sub_host and args.sub_path and args.json_path:
+        SUB_HOST = args.sub_host
+        JSON_ROUTES = {"auto": args.sub_path.strip("/"), "json": args.json_path.strip("/")}
 
     # Threading: librespeed opens parallel download/upload streams
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)

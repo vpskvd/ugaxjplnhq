@@ -7,7 +7,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/main/install
 ## Update
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.6/install.sh) -github_ref v1.2.6 -update y
+bash <(curl -fsSL https://raw.githubusercontent.com/vpskvd/ugaxjplnhq/v1.2.7/install.sh) -github_ref v1.2.7 -update y
 ```
 
 

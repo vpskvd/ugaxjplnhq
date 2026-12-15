@@ -29,13 +29,13 @@ XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df6052
 
 # Pinned SHA-256 checksums for installer assets
 declare -A ASSET_SHA256=(
-    ["assets/clash/clash.yaml"]="a471f9377058bb89a37ba29664193337bfaa4fffe1cddbe1c93a1e912fba4528"
-    ["assets/diagnostics/mtr-backend.py"]="15bea26710cc2337a27e3930b6e81017830d15860501f15f49bb542ce96103ac"
+    ["assets/clash/clash.yaml"]="85297b5b9fd188a4c529be07ab656e3ae636c2ff359b4f228fc274b5aa531f42"
+    ["assets/diagnostics/mtr-backend.py"]="256308bb773f74cac1dcf508a4849198cec44a71c23c21ea5125aca8d1f723a8"
     ["assets/diagnostics/index.html"]="81c23969052ce49d5a219a8d39fdb4ae8a30596048f959500ca2a85aec4c22f2"
     ["assets/diagnostics/librespeed/speedtest.js"]="547fe95eac9c25c1894a479c7189fff4ea3150d42108abb357644a665e4640c2"
     ["assets/diagnostics/librespeed/speedtest_worker.js"]="1474191964a47cda84011070415a1a622f8d139a17a3ed8af7d22adfa8473b34"
-    ["assets/json/dns.json"]="5ef38df263b94f9e6b7f89f00b57c983625fee3f51bc66a59855de5e26b7378f"
-    ["assets/json/rules.json"]="3a072d549a9c8c20748f473be177351bc00b68b0b1f3f7e9ecdcedb3bb2fed12"
+    ["assets/json/dns.json"]="9c5249fdf6e4a6b5b907e7920da8a55812fc1475454dae5eb7e07c0f80cf602f"
+    ["assets/json/rules.json"]="dab8d6e1676cfb19f0ffa724d7687a50e8acc4cca284a3e1fe24b21186be136e"
 )
 
 # ─── Default argument values ─────────────────────────────────────────────────
@@ -381,7 +381,7 @@ def ensure_hy2(cur, remark, domain, ip):
     iid = existing_hy2(cur, domain)
     if iid is not None:
         # Preserve panel edits, credentials, counters and explicit client assignments.
-        cur.execute("UPDATE inbounds SET remark=? WHERE id=?", (remark, iid))
+        cur.execute("UPDATE inbounds SET remark=?, sub_sort_index=2 WHERE id=?", (remark, iid))
         return iid, False
 
     cert_dir = f"/etc/letsencrypt/live/{domain}"
@@ -765,21 +765,21 @@ for del_id, in cur.execute("SELECT id FROM inbounds WHERE protocol='trojan' OR s
     cur.execute("DELETE FROM hosts WHERE inbound_id=?", (del_id,))
     cur.execute("DELETE FROM inbounds WHERE id=?", (del_id,))
 
-# 2. Preserve TCP Reality (port 8443), only ensure remark + host
+# 2. Keep the existing TCP Reality ID, client links and panel enable switch.
 id_tcp = None
 id_xhttp = None
-for row_id, port, proto, stream_s in cur.execute("SELECT id, port, protocol, stream_settings FROM inbounds").fetchall():
+for row_id, port, proto, stream_s in cur.execute("SELECT id, port, protocol, stream_settings FROM inbounds WHERE node_id IS NULL ORDER BY id").fetchall():
     st = json.loads(stream_s or "{}")
-    if proto == "vless" and st.get("network") == "tcp" and st.get("security") == "reality":
+    if proto == "vless" and port == 8443 and st.get("network") == "tcp" and st.get("security") == "reality":
         id_tcp = row_id
-    elif proto == "vless" and st.get("network") == "xhttp":
+    elif proto == "vless" and st.get("network") == "xhttp" and (id_xhttp is None or port == 8444):
         id_xhttp = row_id
 
 # Keep the last known location if the lookup fails during an upgrade.
 if emoji_flag == "🌐" and country_name == "Server" and id_tcp is not None:
     previous = cur.execute("SELECT remark FROM inbounds WHERE id=?", (id_tcp,)).fetchone()[0] or ""
     flag, _, name = previous[:-2].partition(" ")
-    if previous.endswith("-1") and name and len(flag) == 2 and all("🇦" <= c <= "🇿" for c in flag):
+    if previous.endswith(("-1", "-3")) and name and len(flag) == 2 and all("🇦" <= c <= "🇿" for c in flag):
         emoji_flag, country_name = flag, name
 
 sniff_on = {"enabled": True, "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
@@ -794,10 +794,10 @@ if id_tcp is not None:
     if tcp_changed:
         cur.execute("UPDATE inbounds SET settings=? WHERE id=?", (json.dumps(tcp_st, indent=2), id_tcp))
     cur.execute("UPDATE client_inbounds SET flow_override='xtls-rprx-vision' WHERE inbound_id=? AND (flow_override IS NULL OR flow_override='')", (id_tcp,))
-    cur.execute("UPDATE inbounds SET remark=?, enable=1, sniffing=? WHERE id=?", (f"{emoji_flag} {country_name}-1", json.dumps(sniff_on, separators=(',', ':')), id_tcp))
+    cur.execute("UPDATE inbounds SET remark=?, sub_sort_index=3, sniffing=? WHERE id=?", (f"{emoji_flag} {country_name}-3", json.dumps(sniff_on, separators=(',', ':')), id_tcp))
     upsert_host(id_tcp, "tcp-reality", reality_domain, 443, "same", "firefox", "[]")
 
-# 3. Convert or create XHTTP Reality (-2)
+# 3. Convert or create XHTTP Reality (-1)
 if id_xhttp is not None:
     old_st = json.loads(cur.execute("SELECT stream_settings FROM inbounds WHERE id=?", (id_xhttp,)).fetchone()[0])
     if old_st.get("security") == "reality":
@@ -827,8 +827,8 @@ if id_xhttp is not None:
             "sockopt": {"acceptProxyProtocol": True}
         }
     cur.execute(
-        "UPDATE inbounds SET remark=?, enable=1, listen='', port=8444, tag='inbound-8444', stream_settings=?, sniffing=? WHERE id=?",
-        (f"{emoji_flag} {country_name}-2", json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')), id_xhttp)
+        "UPDATE inbounds SET remark=?, sub_sort_index=1, enable=1, listen='', port=8444, tag='inbound-8444', stream_settings=?, sniffing=? WHERE id=?",
+        (f"{emoji_flag} {country_name}-1", json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')), id_xhttp)
     )
 else:
     new_xhttp_st = {
@@ -848,14 +848,14 @@ else:
         "sockopt": {"acceptProxyProtocol": True}
     }
     cur.execute(
-        "INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1,0,0,0,?,1,0,'',8444,'vless',?,?, 'inbound-8444', ?)",
-        (f"{emoji_flag} {country_name}-2", json.dumps({"clients": [], "decryption": "none", "fallbacks": []}, indent=2), json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')))
+        "INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing, sub_sort_index) VALUES (1,0,0,0,?,1,0,'',8444,'vless',?,?, 'inbound-8444', ?,1)",
+        (f"{emoji_flag} {country_name}-1", json.dumps({"clients": [], "decryption": "none", "fallbacks": []}, indent=2), json.dumps(new_xhttp_st, separators=(',', ':')), json.dumps(sniff_on, separators=(',', ':')))
     )
     id_xhttp = cur.lastrowid
 
 # 4. Share the existing VLESS subscriptions on the first Hysteria 2 rollout.
 # A later update must not reattach clients removed from Hysteria in the panel.
-id_hy2, created = ensure_hy2(cur, f"{emoji_flag} {country_name}-3", reality_domain, os.environ["XUI_IP4"])
+id_hy2, created = ensure_hy2(cur, f"{emoji_flag} {country_name}-2", reality_domain, os.environ["XUI_IP4"])
 if created:
     vless_ids = {row[0] for row in cur.execute(
         "SELECT client_id FROM client_inbounds WHERE inbound_id IN (?, ?)", (id_tcp, id_xhttp)
@@ -1053,43 +1053,23 @@ settings_map = {
 for k, v in settings_map.items():
     set_setting(k, v)
 
-def insert_inbound(remark, enable, listen, port, proto, settings_obj, stream_obj, tag, sniffing_obj):
+def insert_inbound(index, enable, listen, port, proto, settings_obj, stream_obj, tag, sniffing_obj):
     cur.execute(
-        """INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing)
-           VALUES (1, 0, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)""",
-        (remark, enable, listen, port, proto,
+        """INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen, port, protocol, settings, stream_settings, tag, sniffing, sub_sort_index)
+           VALUES (1, 0, 0, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (f"{emoji_flag} {country_name}-{index}", enable, listen, port, proto,
          json.dumps(settings_obj, indent=2),
          json.dumps(stream_obj, separators=(',', ':')),
          tag,
-         json.dumps(sniffing_obj, separators=(',', ':')))
+         json.dumps(sniffing_obj, separators=(',', ':')), index)
     )
     return cur.lastrowid
 
 sniff_on  = {"enabled": True,  "destOverride": ["http", "tls", "quic", "fakedns"], "metadataOnly": False, "routeOnly": False}
 
-# 1. VLESS TCP Reality
-id_tcp = insert_inbound(
-    f"{emoji_flag} {country_name}-1", 1, "", 8443, "vless",
-    {"clients": [], "decryption": "none", "fallbacks": []},
-    {
-        "network": "tcp",
-        "security": "reality",
-        "realitySettings": {
-            "show": False, "xver": 0, "target": "127.0.0.1:9443",
-            "serverNames": [reality_domain],
-            "privateKey": priv_tcp,
-            "minClient": "", "maxClient": "", "maxTimediff": 0,
-            "shortIds": short_ids_tcp,
-            "settings": {"publicKey": pub_tcp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
-        },
-        "tcpSettings": {"acceptProxyProtocol": True, "header": {"type": "none"}}
-    },
-    "inbound-8443", sniff_on
-)
-
-# 2. VLESS XHTTP Reality
+# 1. VLESS XHTTP Reality
 id_xhttp = insert_inbound(
-    f"{emoji_flag} {country_name}-2", 1, "", 8444, "vless",
+    1, 1, "", 8444, "vless",
     {"clients": [], "decryption": "none", "fallbacks": []},
     {
         "network": "xhttp",
@@ -1117,8 +1097,28 @@ id_xhttp = insert_inbound(
     "inbound-8444", sniff_on
 )
 
-# 3. Hysteria 2 uses UDP directly, alongside Nginx on TCP 443.
-ensure_hy2(cur, f"{emoji_flag} {country_name}-3", reality_domain, os.environ["XUI_IP4"])
+# 2. Hysteria 2 uses UDP directly, alongside Nginx on TCP 443.
+ensure_hy2(cur, f"{emoji_flag} {country_name}-2", reality_domain, os.environ["XUI_IP4"])
+
+# 3. VLESS TCP Reality is ready to enable from the panel.
+id_tcp = insert_inbound(
+    3, 0, "", 8443, "vless",
+    {"clients": [], "decryption": "none", "fallbacks": []},
+    {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+            "show": False, "xver": 0, "target": "127.0.0.1:9443",
+            "serverNames": [reality_domain],
+            "privateKey": priv_tcp,
+            "minClient": "", "maxClient": "", "maxTimediff": 0,
+            "shortIds": short_ids_tcp,
+            "settings": {"publicKey": pub_tcp, "fingerprint": "firefox", "serverName": "", "spiderX": "/"}
+        },
+        "tcpSettings": {"acceptProxyProtocol": True, "header": {"type": "none"}}
+    },
+    "inbound-8443", sniff_on
+)
 
 host_cols = [r[1] for r in cur.execute("PRAGMA table_info(hosts)").fetchall()]
 has_gid = "group_id" in host_cols
@@ -1127,8 +1127,8 @@ def gid():
     return ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(16))
 
 hosts_data = [
-    (id_tcp,   "tcp-reality",   reality_domain, 443, "same", "firefox", "[]"),
     (id_xhttp, "xhttp-reality", xhttp_domain,   443, "same", "firefox", "[]"),
+    (id_tcp,   "tcp-reality",   reality_domain, 443, "same", "firefox", "[]"),
 ]
 for inb_id, h_rem, addr, port, sec, fp, alpn in hosts_data:
     if has_gid:
@@ -1196,7 +1196,11 @@ map \$ssl_preread_server_name \$sni_name {
     default              xray_tcp;
 }
 
-upstream xray_tcp   { server 127.0.0.1:8443; }
+# Keep HTTPS on the shared TLS name working while TCP Reality is switched off.
+upstream xray_tcp {
+    server 127.0.0.1:8443 max_fails=0;
+    server unix:/run/3x-ui-pro-tcp-site.sock backup;
+}
 upstream xray_xhttp { server 127.0.0.1:8444; }
 upstream www        { server 127.0.0.1:7443; }
 
@@ -1270,7 +1274,7 @@ EOF
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_pass https://127.0.0.1:${sub_port}/${sub_path}/\$json_sub_id;
+        proxy_pass http://127.0.0.1:${mtr_backend_port}/api/xray/auto/\$json_sub_id\$is_args\$args;
     }
     location /assets  { proxy_pass https://127.0.0.1:${sub_port}; }
     location /assets/ { proxy_pass https://127.0.0.1:${sub_port}; }
@@ -1291,7 +1295,7 @@ EOF
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_pass https://127.0.0.1:${sub_port};
+        proxy_pass http://127.0.0.1:${mtr_backend_port}/api/xray/json/;
     }
 
     location / { try_files \$uri \$uri/ =404; }
@@ -1476,6 +1480,7 @@ server {
     server_name ${reality_domain};
     listen 9443 ssl${http2_listen};
     listen [::]:9443 ssl${http2_listen};
+    listen unix:/run/3x-ui-pro-tcp-site.sock ssl${http2_listen} proxy_protocol;
     ${http2_on}
     index index.html index.htm;
     root /var/www/site-tcp/;
@@ -1615,14 +1620,14 @@ install_diagnostics() {
 
     cat > /etc/systemd/system/mtr-backend.service <<EOF
 [Unit]
-Description=3x-ui-pro MTR & Clash subscription backend
+Description=3x-ui-pro MTR, Clash and Xray subscription backend
 After=network.target
 
 [Service]
 Type=simple
 User=mtr-backend
 Group=mtr-backend
-ExecStart=/usr/bin/python3 ${backend_script} --port ${mtr_backend_port} --sub-port ${sub_port} --clash-path ${clash_path}
+ExecStart=/usr/bin/python3 ${backend_script} --port ${mtr_backend_port} --sub-port ${sub_port} --clash-path ${clash_path} --sub-host ${domain} --sub-path ${sub_path} --json-path ${json_path}
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes
@@ -1652,7 +1657,7 @@ EOF
     systemctl daemon-reload
     systemctl enable mtr-backend
     systemctl restart mtr-backend
-    msg_ok "Network diagnostics & Clash backend installed."
+    msg_ok "Network diagnostics and subscription backend installed."
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1788,16 +1793,29 @@ if not is_update:
     assert login_res.get("success") is True, f"Panel login failed: {login_res}"
     inbounds_res = json.loads(opener.open(f"{base}/panel/api/inbounds/list", timeout=10).read().decode())
     assert inbounds_res.get("success") is True, "Failed to fetch inbounds"
-    assert any(i["protocol"] == "hysteria" and i["port"] == 443 and i["enable"]
-               for i in inbounds_res["obj"]), "Hysteria 2 missing from panel"
+    panel_states = {(i["protocol"], i["port"]): bool(i["enable"]) for i in inbounds_res["obj"]}
+    assert panel_states.get(("vless", 8444)) is True, "XHTTP missing or disabled"
+    assert panel_states.get(("hysteria", 443)) is True, "Hysteria 2 missing or disabled"
+    assert panel_states.get(("vless", 8443)) is False, "TCP Reality should start disabled"
 
 with sqlite3.connect(os.environ["XUI_DB_PATH"]) as conn:
-    enabled = {(proto, port, json.loads(stream)["network"]) for proto, port, stream in conn.execute(
-        "SELECT protocol, port, stream_settings FROM inbounds WHERE enable=1 AND node_id IS NULL "
-        "AND protocol IN ('vless', 'hysteria') AND port IN (8443, 8444, 443)"
-    )}
-    required = {("vless", 8443, "tcp"), ("vless", 8444, "xhttp"), ("hysteria", 443, "hysteria")}
-    assert required <= enabled, f"Missing enabled inbounds: {required - enabled}"
+    rows = conn.execute(
+        "SELECT protocol, port, stream_settings, remark, sub_sort_index, enable FROM inbounds "
+        "WHERE node_id IS NULL AND protocol IN ('vless', 'hysteria') AND port IN (8443, 8444, 443) ORDER BY id"
+    ).fetchall()
+    expected = [("vless", 8444, "xhttp"), ("hysteria", 443, "hysteria"), ("vless", 8443, "tcp")]
+    actual = {(proto, port, json.loads(stream)["network"]): (name, idx, enabled)
+              for proto, port, stream, name, idx, enabled in rows}
+    if not is_update:
+        assert list(actual) == expected, "Unexpected inbound creation order"
+    for index, key in enumerate(expected, 1):
+        assert key in actual, f"Missing inbound: {key}"
+        name, sort_index, enabled = actual[key]
+        assert sort_index == index and name.endswith(f"-{index}"), f"Incorrect inbound order: {key}"
+        if index != 3:
+            assert enabled, f"Disabled inbound: {key}"
+        elif not is_update:
+            assert not enabled, "TCP Reality must start disabled"
 
 # 3. Verify subscription endpoints through Nginx do not 502 (expect 200 or 404 from x-ui, never 502)
 for p in (sub_path, json_path):
@@ -1827,6 +1845,10 @@ show_results() {
         echo -e "Password:          ${config_password}"
     fi
     msg_inf "────────────────────────────────────────────────────────────────────────────────"
+    msg_inf "Inbound order:    XHTTP -1, Hysteria 2 -2, TCP Reality -3"
+    if [[ "$UPDATE" != "y" ]]; then
+        msg_inf "TCP Reality:       Disabled. Enable port 8443 in the 3x-ui Inbounds page when needed."
+    fi
     msg_inf "Subscription Base: https://${domain}/${sub_path}/<subId>"
     msg_inf "JSON Endpoint:     https://${domain}/${json_path}/<subId>"
     msg_inf "Diagnostics:       https://${domain}/${panel_path}/diag"
