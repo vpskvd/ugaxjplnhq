@@ -339,7 +339,7 @@ def verify(args, template, udp, fake, outcomes):
             for name, expected in [
                 ("printer.lan", "system"),
                 ("box.home.arpa", "system"),
-                ("voice.discord.media", "Discord"),
+                ("voice.discord.media", "fake"),
                 ("www.youtube.com", "fake"),
                 ("time.nist.gov", "DIRECT"),
                 ("time.windows.com", "DIRECT"),

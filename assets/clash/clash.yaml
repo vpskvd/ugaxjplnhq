@@ -99,7 +99,7 @@ dns:
     - stun.*.*
     - stun.*.*.*
     - +.stun.*.*
-    - +.discord.media
+    # Voice WebSockets can use fake IP. UDP continues to use the IP in the Ready event.
     - +.xboxlive.com
     - xbox.*.*.microsoft.com
     - "*.*.stun.playstation.net"
