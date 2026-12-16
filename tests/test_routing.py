@@ -31,6 +31,24 @@ def panel_profile():
 
 
 class RoutingTest(unittest.TestCase):
+    def test_reality_always_has_hybrid_key_support(self):
+        key = "support-x25519mlkem768"
+        for network in ("tcp", "xhttp"):
+            for value in (None, False, True):
+                with self.subTest(network=network, source=value):
+                    options = {"short-id": "0102030405060708"}
+                    if value is not None:
+                        options[key] = value
+                    node = {"name": "sample", "type": "vless", "network": network, "reality-opts": options}
+                    nodes = BACKEND["validate_clash_proxies"]({"proxies": [node]})
+                    result = BACKEND["render_clash_profile"](TEMPLATE, nodes, "test")
+                    opts = yaml.safe_load(result)["proxies"][0]["reality-opts"]
+                    self.assertIs(opts[key], True)
+                    self.assertEqual(opts["short-id"], "0102030405060708")
+                    self.assertIn('"short-id": "0102030405060708"', result)
+        node = {"name": "other", "type": "vless"}
+        self.assertNotIn("reality-opts", BACKEND["validate_clash_proxies"]({"proxies": [node]})[0])
+
     def test_installer_hashes(self):
         script = (ROOT / "install.sh").read_text(encoding="utf-8")
         pins = re.findall(r'\["(assets/[^"]+)"\]="([0-9a-f]{64})"', script)

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
 MTR diagnostics backend — serves on 127.0.0.1:PORT only.
-Accepts POST /mtr with packet_count parameter.
+Accepts POST /api/mtr with count, from 1 to 100.
 Client IP is taken from X-Real-IP header (set by nginx).
 Never runs mtr to arbitrary hosts.
 """
 
 import argparse
 import http.client
+from functools import lru_cache
 import socket
 import ssl
-import urllib.request
 import yaml
 import ipaddress
 import json
@@ -28,9 +28,9 @@ from urllib.parse import parse_qs, urlparse
 MAX_PACKET_COUNT = 100
 MIN_PACKET_COUNT = 1
 DEFAULT_PACKET_COUNT = 5
-MTR_TIMEOUT = 360        # seconds: mtr max run time (100 packets × ~3s margin)
-RATE_LIMIT_WINDOW = 60   # seconds
-RATE_LIMIT_MAX = 3       # requests per window per IP
+MTR_TIMEOUT = 150
+RATE_LIMIT_WINDOW = 60  # seconds
+RATE_LIMIT_MAX = 3  # requests per window per IP
 MTR_BIN = "/usr/bin/mtr"
 
 logging.basicConfig(
@@ -49,6 +49,9 @@ def rate_check(client_ip: str) -> bool:
     """Returns True if request is allowed, False if rate-limited."""
     now = time.monotonic()
     with _rate_lock:
+        for key in list(_rate_store):
+            if now - _rate_store[key][-1] >= RATE_LIMIT_WINDOW:
+                del _rate_store[key]
         times = _rate_store.get(client_ip, [])
         times = [t for t in times if now - t < RATE_LIMIT_WINDOW]
         if len(times) >= RATE_LIMIT_MAX:
@@ -59,6 +62,7 @@ def rate_check(client_ip: str) -> bool:
 
 
 # ── IP validation ──────────────────────────────────────────────────────────────
+
 
 def validate_ip(raw: str) -> str:
     """
@@ -95,8 +99,8 @@ def validate_ip(raw: str) -> str:
 
 def validate_packet_count(raw: str) -> int:
     """Parse and validate packet count. Returns int or raises ValueError."""
-    if not re.fullmatch(r"[0-9]{1,2}", raw.strip()):
-        raise ValueError("Packet count must be a 1-2 digit integer")
+    if not re.fullmatch(r"[1-9][0-9]{0,2}", raw):
+        raise ValueError("Packet count must be a positive decimal integer")
     n = int(raw.strip())
     if not (MIN_PACKET_COUNT <= n <= MAX_PACKET_COUNT):
         raise ValueError(f"Packet count must be between {MIN_PACKET_COUNT} and {MAX_PACKET_COUNT}")
@@ -104,6 +108,7 @@ def validate_packet_count(raw: str) -> int:
 
 
 # ── MTR runner ─────────────────────────────────────────────────────────────────
+
 
 def run_mtr(target_ip: str, count: int) -> dict:
     """
@@ -119,9 +124,11 @@ def run_mtr(target_ip: str, count: int) -> dict:
         "--report",
         "--report-wide",
         "--no-dns",
-        "--max-ttl", "30",
-        "--report-cycles", str(count),
-        "--",           # explicit end of options: prevents injection via IP
+        "--max-ttl",
+        "30",
+        "--report-cycles",
+        str(count),
+        "--",  # explicit end of options: prevents injection via IP
         target_ip,
     ]
 
@@ -139,7 +146,11 @@ def run_mtr(target_ip: str, count: int) -> dict:
         output = result.stdout or ""
         error = result.stderr or ""
         if result.returncode != 0:
-            return {"success": False, "error": f"mtr exited {result.returncode}: {error[:500]}", "output": output}
+            return {
+                "success": False,
+                "error": f"mtr exited {result.returncode}: {error[:500]}",
+                "output": output,
+            }
         return {"success": True, "output": output, "error": ""}
     except subprocess.TimeoutExpired:
         return {"success": False, "error": "mtr timed out", "output": ""}
@@ -150,9 +161,9 @@ def run_mtr(target_ip: str, count: int) -> dict:
         return {"success": False, "error": "internal error", "output": ""}
 
 
-
-SUB_PORT = 25696
-CLASH_PATH = "543te6ebszq3wxop"
+SUB_PORT = 0
+CLASH_PATH = ""
+TEMPLATE = "/var/www/subpage/clash.yaml.tpl"
 SUB_HOST = ""
 JSON_ROUTES = {}
 MAX_PROFILE_BYTES = 16 * 1024 * 1024
@@ -175,19 +186,28 @@ def apply_xray_routing(payload: bytes) -> bytes:
         outbounds = profile.get("outbounds")
         inbounds = profile.get("inbounds")
         # Leave panel notices, external links and custom/balanced profiles alone.
-        if (not isinstance(rules, list) or not rules
-                or rules[-1] != {"type": "field", "network": "tcp,udp", "outboundTag": "proxy"}
-                or not isinstance(outbounds, list) or not isinstance(inbounds, list)
-                or [o.get("tag") if isinstance(o, dict) else None for o in outbounds]
-                != ["proxy", "direct", "block"]):
+        if (
+            not isinstance(rules, list)
+            or not rules
+            or rules[-1] != {"type": "field", "network": "tcp,udp", "outboundTag": "proxy"}
+            or not isinstance(outbounds, list)
+            or not isinstance(inbounds, list)
+            or [o.get("tag") if isinstance(o, dict) else None for o in outbounds]
+            != ["proxy", "direct", "block"]
+        ):
             continue
-        socks = [i["tag"] for i in inbounds
-                 if isinstance(i, dict) and i.get("protocol") == "socks" and i.get("tag")]
+        socks = [
+            i["tag"]
+            for i in inbounds
+            if isinstance(i, dict) and i.get("protocol") == "socks" and i.get("tag")
+        ]
         if not socks:
             continue
         route["domainStrategy"] = "IPOnDemand"
-        rules.insert(0, {"type": "field", "inboundTag": socks, "network": "udp",
-                         "port": "53", "outboundTag": "dns-out"})
+        rules.insert(
+            0,
+            {"type": "field", "inboundTag": socks, "network": "udp", "port": "53", "outboundTag": "dns-out"},
+        )
         outbounds.append({"protocol": "dns", "tag": "dns-out"})
         changed = True
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode() if changed else payload
@@ -195,6 +215,7 @@ def apply_xray_routing(payload: bytes) -> bytes:
 
 class PanelConnection(http.client.HTTPSConnection):
     """Dial only the local panel, verifying the certificate for the configured domain."""
+
     def connect(self):
         raw = socket.create_connection(("127.0.0.1", self.port), timeout=self.timeout)
         try:
@@ -204,12 +225,24 @@ class PanelConnection(http.client.HTTPSConnection):
             raise
 
 
-def read_subscription(method, target, headers):
+def read_subscription(method, target, headers, *, clash=False):
     # Keep the original route, query, UA and device headers: 3x-ui still decides access.
-    forwarded = {key: headers[key] for key in (
-        "User-Agent", "Accept", "Accept-Language", "X-Real-IP", "X-Forwarded-For",
-        "X-Forwarded-Proto", "X-HWID", "X-Device-OS", "X-Ver-OS", "X-Device-Model"
-    ) if key in headers}
+    forwarded = {
+        key: headers[key]
+        for key in (
+            "User-Agent",
+            "Accept",
+            "Accept-Language",
+            "X-Real-IP",
+            "X-Forwarded-For",
+            "X-Forwarded-Proto",
+            "X-HWID",
+            "X-Device-OS",
+            "X-Ver-OS",
+            "X-Device-Model",
+        )
+        if key in headers
+    }
     forwarded.update({"Host": SUB_HOST, "Accept-Encoding": "identity"})
     conn = PanelConnection(SUB_HOST, SUB_PORT, timeout=10, context=ssl.create_default_context())
     try:
@@ -219,41 +252,90 @@ def read_subscription(method, target, headers):
             if len(body) > MAX_PROFILE_BYTES:
                 raise ValueError("Oversized subscription")
             mime = res.headers.get_content_type()
-            if (method == "GET" and res.status == 200 and mime in ("application/json", "text/plain")
-                    and body.lstrip().startswith((b"{", b"["))):
+            if (
+                not clash
+                and method == "GET"
+                and res.status == 200
+                and mime in ("application/json", "text/plain")
+                and body.lstrip().startswith((b"{", b"["))
+            ):
                 body = apply_xray_routing(body)
-            omit = {"connection", "transfer-encoding", "keep-alive", "content-length",
-                    "server", "date", "etag", "content-md5", "subscription-userinfo"}
+            omit = {
+                "connection",
+                "transfer-encoding",
+                "keep-alive",
+                "content-length",
+                "server",
+                "date",
+                "etag",
+                "content-md5",
+            }
             return res.status, [(k, v) for k, v in res.getheaders() if k.lower() not in omit], body
     finally:
         conn.close()
 
 
-def fetch_clash_proxies(sub_id: str) -> tuple[list[dict], dict[str, str]]:
-    """Fetch fresh inline Clash proxies directly from local 3x-ui sub endpoint."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", sub_id):
-        raise ValueError("Invalid sub_id")
-    clash_path = CLASH_PATH.strip("/")
-    url = f"https://127.0.0.1:{SUB_PORT}/{clash_path}/{sub_id}"
-    ctx = ssl._create_unverified_context()
-    req = urllib.request.Request(url, headers={"User-Agent": "clash-verge/v2.0"})
-    with urllib.request.urlopen(req, context=ctx, timeout=5) as resp:
-        raw = resp.read().decode("utf-8")
-        pass_headers = {}
-        for h in ("Subscription-Userinfo", "Profile-Title", "Profile-Update-Interval"):
-            val = resp.headers.get(h)
-            if val:
-                pass_headers[h] = val
-    proxies = validate_clash_proxies(yaml.safe_load(raw))
-    return proxies, pass_headers
+def subscription_path(name, raw_id, query=""):
+    from urllib.parse import quote, unquote
+
+    value = unquote(raw_id, errors="strict")
+    if (
+        not value
+        or value in {".", ".."}
+        or any(c in "/\\" or c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+    ):
+        raise ValueError("Invalid subscription identifier")
+    return "/" + name.strip("/") + "/" + quote(value, safe="") + ("?" + query if query else "")
+
+
+class ProfileDumper(yaml.SafeDumper):
+    """Quote every string (also keys). Keep booleans, integers and nested lists typed."""
+
+
+def string_representer(dumper, value):
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style='"')
+
+
+ProfileDumper.add_representer(str, string_representer)
+
+
+def checked_template():
+    stat = os.stat(TEMPLATE)
+    return _load_template(TEMPLATE, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=1)
+def _load_template(path, inode, modified, size):
+    with open(path, encoding="utf-8") as f:
+        template = f.read()
+    sample = [{"name": "Fixture", "type": "socks5", "server": "127.0.0.1", "port": 1080}]
+    result = yaml.safe_load(render_clash_profile(template, sample, "fixture"))
+    if (
+        not isinstance(result, dict)
+        or result.get("proxies") != sample
+        or not result.get("proxy-groups")
+        or not result.get("rules")
+    ):
+        raise ValueError("Clash template did not render a usable profile")
+    return template
 
 
 def validate_clash_proxies(parsed: object) -> list[dict]:
     proxies = parsed.get("proxies") if isinstance(parsed, dict) else None
     if not isinstance(proxies, list) or not proxies:
         raise ValueError("Clash subscription contains no nodes")
-    reserved = {"vpn", "youtube", "discord", "final", "direct",
-                "reject", "reject-drop", "pass", "compatible", "global"}
+    reserved = {
+        "vpn",
+        "youtube",
+        "discord",
+        "final",
+        "direct",
+        "reject",
+        "reject-drop",
+        "pass",
+        "compatible",
+        "global",
+    }
     seen = set()
     for proxy in proxies:
         if not isinstance(proxy, dict):
@@ -271,16 +353,20 @@ def validate_clash_proxies(parsed: object) -> list[dict]:
         seen.add(key)
         if kind == "vless":
             if isinstance(proxy.get("reality-opts"), dict):
+                # This profile intentionally requires hybrid key exchange support for REALITY.
                 proxy["reality-opts"]["support-x25519mlkem768"] = True
             if proxy.get("network", "tcp") == "tcp":
                 proxy.setdefault("packet-encoding", "xudp")
             elif proxy["network"] == "xhttp":
                 xhttp_opts = proxy.get("xhttp-opts")
                 if isinstance(xhttp_opts, dict):
-                    xhttp_opts.setdefault("reuse-settings", {
-                        "max-connections": "1",
-                        "h-keep-alive-period": 15,
-                    })
+                    xhttp_opts.setdefault(
+                        "reuse-settings",
+                        {
+                            "max-connections": "1",
+                            "h-keep-alive-period": 15,
+                        },
+                    )
     return proxies
 
 
@@ -289,8 +375,8 @@ def render_clash_profile(template: str, proxies: list[dict], sub_id: str) -> str
         [proxy["name"] for proxy in proxies], default_style='"', allow_unicode=True
     ).rstrip()
     values = {
-        "${PROXIES_BLOCK}": yaml.safe_dump(
-            {"proxies": proxies}, allow_unicode=True, sort_keys=False
+        "${PROXIES_BLOCK}": yaml.dump(
+            {"proxies": proxies}, Dumper=ProfileDumper, allow_unicode=True, sort_keys=False
         ).rstrip(),
         "${PROXY_NAMES_BLOCK}": "\n".join("      " + line for line in names.split("\n")),
         "${SUB_ID}": sub_id,
@@ -303,6 +389,7 @@ def render_clash_profile(template: str, proxies: list[dict], sub_id: str) -> str
 
 
 # ── HTTP handler ───────────────────────────────────────────────────────────────
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # suppress default access log to stdout
@@ -360,12 +447,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _xray(self, parsed):
         route, _, sub_id = parsed.path.removeprefix("/api/xray/").partition("/")
-        if route not in JSON_ROUTES or not re.fullmatch(r"[a-zA-Z0-9_-]+", sub_id):
+        try:
+            target = subscription_path(JSON_ROUTES[route], sub_id, parsed.query)
+        except (KeyError, ValueError):
             self.send_error(404)
             return
-        target = "/" + JSON_ROUTES[route] + "/" + sub_id
-        if parsed.query:
-            target += "?" + parsed.query
         try:
             status, headers, body = read_subscription(self.command, target, self.headers)
         except (OSError, ValueError, http.client.HTTPException) as exc:
@@ -381,55 +467,76 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET":
             self.wfile.write(body)
 
+    def _clash(self, parsed):
+        raw_id = parsed.path.removeprefix("/api/clash/")
+        try:
+            target = subscription_path(CLASH_PATH, raw_id, parsed.query)
+        except ValueError:
+            self.send_error(404)
+            return
+        try:
+            status, headers, raw = read_subscription(self.command, target, self.headers, clash=True)
+            if status != 200:
+                self.send_response(status)
+                for k, v in headers:
+                    self.send_header(k, v)
+                if self.command == "GET":
+                    self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                if self.command == "GET":
+                    self.wfile.write(raw)
+                return
+            if self.command == "GET":
+                proxies = validate_clash_proxies(yaml.safe_load(raw))
+                content = render_clash_profile(checked_template(), proxies, raw_id)
+                payload = content.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/yaml; charset=utf-8")
+            self.send_header("Content-Disposition", "attachment; filename=clash.yaml")
+            self.send_header("Cache-Control", "no-store")
+            for k, v in headers:
+                if k.lower() in {
+                    "subscription-userinfo",
+                    "profile-title",
+                    "profile-update-interval",
+                    "profile-web-page-url",
+                }:
+                    self.send_header(k, v)
+            if self.command == "GET":
+                self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(payload)
+        except (OSError, ValueError, TypeError, yaml.YAMLError, http.client.HTTPException) as exc:
+            log.error("Clash subscription failed: %s", type(exc).__name__)
+            self.send_error(502)
+
     def do_HEAD(self):
         parsed = urlparse(self.path)
         if parsed.path.startswith("/api/xray/"):
             return self._xray(parsed)
+        if parsed.path.startswith("/api/clash/"):
+            return self._clash(parsed)
         self.send_error(405)
 
     def do_GET(self):
         parsed = urlparse(self.path)
-
         if parsed.path.startswith("/api/xray/"):
             return self._xray(parsed)
-
+        if parsed.path.startswith("/api/clash/"):
+            return self._clash(parsed)
         if parsed.path == "/health":
-            self._send_json(200, {"ok": True})
+            try:
+                checked_template()
+            except (OSError, ValueError, TypeError, yaml.YAMLError):
+                self._send_json(503, {"ok": False, "profile": False})
+                return
+            self._send_json(200, {"ok": True, "profile": True})
             return
-
-        # ── LibreSpeed: client IP ──────────────────────────────────────────────
-        if parsed.path == "/api/st/getip" or parsed.path.endswith("/api/st/getip"):
+        if parsed.path == "/api/st/getip":
             self._send_text(200, self._client_ip())
             return
-
-        # ── Clash subscription generator ───────────────────────────────────────
-        if parsed.path == "/api/clash" or parsed.path.endswith("/api/clash"):
-            tpl_path = "/var/www/subpage/clash.yaml.tpl"
-            if not os.path.isfile(tpl_path):
-                self._send_json(404, {"error": "clash template not found"})
-                return
-            params = parse_qs(parsed.query)
-            sub_id = params.get("sub_id", [""])[0].strip()
-            try:
-                proxies, pass_headers = fetch_clash_proxies(sub_id)
-                with open(tpl_path, "r", encoding="utf-8") as f:
-                    content = render_clash_profile(f.read(), proxies, sub_id)
-                payload = content.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/yaml; charset=utf-8")
-                self.send_header("Content-Length", str(len(payload)))
-                self.send_header("Content-Disposition", "attachment; filename=clash.yaml")
-                self.send_header("Cache-Control", "no-store")
-                for h_name, h_val in pass_headers.items():
-                    self.send_header(h_name, h_val)
-                self.end_headers()
-                self.wfile.write(payload)
-            except Exception as exc:
-                log.error("clash template error: %s", type(exc).__name__)
-                self._send_json(500, {"error": "internal error"})
-            return
-
-        self._send_json(404, {"error": "not found"})
+        self.send_error(404)
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -451,62 +558,45 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
             return
 
-        raw_ip = self._client_ip()
-        log.info("MTR request from %s", raw_ip)
-
-        # ── Rate limit ────────────────────────────────────────────────────
-        if not rate_check(raw_ip):
+        try:
+            target_ip = validate_ip(self._client_ip())
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 200:
+                raise ValueError("Invalid request length")
+            raw = self.rfile.read(length).decode()
+            if self.headers.get("Content-Type", "").startswith("application/json"):
+                data = json.loads(raw)
+                if not isinstance(data, dict):
+                    raise ValueError("Expected object")
+            else:
+                data = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+            if str(data.get("detect_only", "")) == "1":
+                self._send_json(200, {"success": True, "target": target_ip})
+                return
+            packet_count = validate_packet_count(str(data.get("count", DEFAULT_PACKET_COUNT)))
+        except (TypeError, ValueError):
+            self._send_json(400, {"error": "Invalid request. Packet count must be an integer from 1 to 100."})
+            return
+        if not rate_check(target_ip):
             self._send_json(429, {"error": "Rate limit exceeded. Please wait 60 seconds."})
             return
-
-        # ── Validate client IP ────────────────────────────────────────────
-        try:
-            target_ip = validate_ip(raw_ip)
-        except ValueError as e:
-            self._send_json(400, {"error": str(e)})
-            return
-
-        # ── Parse body ────────────────────────────────────────────────────
-        content_length = int(self.headers.get("Content-Length", "0"))
-        if content_length > 200:
-            self._send_json(400, {"error": "Request body too large"})
-            return
-
-        body_raw = self.rfile.read(content_length).decode(errors="replace")
-
-        # Support both form-encoded and JSON body
-        packet_count = DEFAULT_PACKET_COUNT
-        try:
-            if self.headers.get("Content-Type", "").startswith("application/json"):
-                data = json.loads(body_raw) if body_raw else {}
-                raw_count = str(data.get("count", DEFAULT_PACKET_COUNT))
-            else:
-                params = parse_qs(body_raw)
-                raw_count = params.get("count", [str(DEFAULT_PACKET_COUNT)])[0]
-            packet_count = validate_packet_count(raw_count)
-        except (ValueError, json.JSONDecodeError) as e:
-            self._send_json(400, {"error": f"Invalid parameters: {e}"})
-            return
-
-        # ── Run mtr ───────────────────────────────────────────────────────
         result = run_mtr(target_ip, packet_count)
-        code = 200 if result["success"] else 500
-        result["target"] = target_ip
-        result["count"] = packet_count
-        self._send_json(code, result)
+        result.update(target=target_ip, count=packet_count)
+        self._send_json(200 if result["success"] else 500, result)
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────
+
 
 def main():
     global SUB_PORT, CLASH_PATH, SUB_HOST, JSON_ROUTES
     parser = argparse.ArgumentParser(description="MTR diagnostics backend")
     parser.add_argument("--port", type=int, default=18080, help="Listen port (127.0.0.1 only)")
-    parser.add_argument("--sub-port", type=int, default=25696, help="Local 3x-ui subscription port")
-    parser.add_argument("--clash-path", type=str, default="543te6ebszq3wxop", help="Local 3x-ui subClashPath")
-    parser.add_argument("--sub-host")
-    parser.add_argument("--sub-path")
-    parser.add_argument("--json-path")
+    parser.add_argument("--sub-port", type=int, required=True, help="Local 3x-ui subscription port")
+    parser.add_argument("--clash-path", type=str, required=True, help="Local 3x-ui subClashPath")
+    parser.add_argument("--sub-host", required=True)
+    parser.add_argument("--sub-path", required=True)
+    parser.add_argument("--json-path", required=True)
     args = parser.parse_args()
 
     if not (1024 <= args.port <= 65535):

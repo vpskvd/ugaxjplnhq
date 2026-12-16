@@ -320,6 +320,7 @@ Speedtest.prototype = {
   start: function() {
     if (this._state == 3) throw "Test already running";
     this.worker = new Worker("speedtest_worker.js?r=" + Math.random());
+    this.worker.onerror = function() { this.abort(); }.bind(this);
     this.worker.onmessage = function(e) {
       if (e.data === this._prevData) return;
       else this._prevData = e.data;
@@ -331,6 +332,7 @@ Speedtest.prototype = {
       }
       if (data.testState >= 4) {
         clearInterval(this.updater);
+        this.worker.terminate();
         this._state = 4;
         try {
           if (this.onend) this.onend(data.testState == 5);
@@ -374,6 +376,13 @@ Speedtest.prototype = {
    */
   abort: function() {
     if (this._state < 3) throw "You cannot abort a test that's not started yet";
-    if (this._state < 4) this.worker.postMessage("abort");
+    if (this._state < 4) {
+      clearInterval(this.updater);
+      this._state = 4;
+      this.worker.onmessage = null;
+      this.worker.onerror = null;
+      this.worker.terminate();
+      if (this.onend) this.onend(true);
+    }
   }
 };

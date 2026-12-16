@@ -298,6 +298,7 @@ function getIp(done) {
 	let startT = new Date().getTime();
 	xhr = new XMLHttpRequest();
 	xhr.onload = function() {
+		if (xhr.status < 200 || xhr.status >= 300) return xhr.onerror();
 		tlog("IP: " + xhr.responseText + ", took " + (new Date().getTime() - startT) + "ms");
 		try {
 			const data = JSON.parse(xhr.responseText);
@@ -314,6 +315,8 @@ function getIp(done) {
 		done();
 	};
 	xhr.open("GET", settings.url_getIp + url_sep(settings.url_getIp) + (settings.mpot ? "cors=true&" : "") + (settings.getIp_ispInfo ? "isp=true" + (settings.getIp_ispInfo_distance ? "&distance=" + settings.getIp_ispInfo_distance + "&" : "&") : "&") + "r=" + Math.random(), true);
+	xhr.timeout = 8000;
+	xhr.ontimeout = xhr.onerror;
 	xhr.send();
 }
 // download test, calls done function when it's over
@@ -351,6 +354,7 @@ function dlTest(done) {
 					prevLoaded = event.loaded;
 				}.bind(this);
 				xhr[i].onload = function() {
+					if (x.status < 200 || x.status >= 300) { failed = true; return; }
 					// the large file has been loaded entirely, start again
 					tverb("dl stream finished " + i);
 					try {
@@ -475,7 +479,9 @@ function ulTest(done) {
 					}
 					if (ie11workaround) {
 						// IE11 workaround: xhr.upload does not work properly, therefore we send a bunch of small 256k requests and use the onload event as progress. This is not precise, especially on fast connections
-						xhr[i].onload = xhr[i].onerror = function() {
+						xhr[i].onerror = function() { failed = true; };
+						xhr[i].onload = function() {
+							if (x.status < 200 || x.status >= 300) { failed = true; return; }
 							tverb("ul stream progress event (ie11wa)");
 							totLoaded += reqsmall.size;
 							testStream(i, 0);
@@ -501,12 +507,13 @@ function ulTest(done) {
 							totLoaded += loadDiff;
 							prevLoaded = event.loaded;
 						}.bind(this);
-						xhr[i].upload.onload = function() {
+						xhr[i].onload = function() {
+							if (x.status < 200 || x.status >= 300) { failed = true; return; }
 							// this stream sent all the garbage data, start again
 							tverb("ul stream finished " + i);
 							testStream(i, 0);
 						}.bind(this);
-						xhr[i].upload.onerror = function() {
+						xhr[i].onerror = function() {
 							tverb("ul stream failed " + i);
 							if (settings.xhr_ignoreErrors === 0) failed = true; //abort
 							try {
@@ -594,6 +601,7 @@ function pingTest(done) {
 	let ping = 0.0; // current ping value
 	let jitter = 0.0; // current jitter value
 	let i = 0; // counter of pongs received
+	let pingFailures = 0;
 	let prevInstspd = 0; // last ping time, used for jitter calculation
 	xhr = [];
 	// ping function
@@ -603,6 +611,8 @@ function pingTest(done) {
 		prevT = new Date().getTime();
 		xhr[0] = new XMLHttpRequest();
 		xhr[0].onload = function() {
+			if (xhr[0].status < 200 || xhr[0].status >= 300) return xhr[0].onerror();
+			pingFailures = 0;
 			// pong
 			tverb("pong");
 			if (i === 0) {
@@ -650,14 +660,14 @@ function pingTest(done) {
 		xhr[0].onerror = function() {
 			// a ping failed, cancel test
 			tverb("ping failed");
-			if (settings.xhr_ignoreErrors === 0) {
+			if (settings.xhr_ignoreErrors === 0 || ++pingFailures >= 3) {
 				//abort
 				pingStatus = "Fail";
 				jitterStatus = "Fail";
 				clearRequests();
 				tlog("ping test failed, took " + (new Date().getTime() - startT) + "ms");
 				pingProgress = 1;
-				done();
+				return done();
 			}
 			if (settings.xhr_ignoreErrors === 1) doPing(); //retry ping
 			if (settings.xhr_ignoreErrors === 2) {
@@ -674,6 +684,8 @@ function pingTest(done) {
 		}.bind(this);
 		// send xhr
 		xhr[0].open("GET", settings.url_ping + url_sep(settings.url_ping) + (settings.mpot ? "cors=true&" : "") + "r=" + Math.random(), true); // random string to prevent caching
+		xhr[0].timeout = 5000;
+		xhr[0].ontimeout = xhr[0].onerror;
 		xhr[0].send();
 	}.bind(this);
 	doPing(); // start first ping

@@ -118,32 +118,52 @@ dns:
     - https://8.8.8.8/dns-query
   direct-nameserver-follow-policy: true
   nameserver-policy:
+    # A DNS query has no process or destination port. Keep domain precedence in step with rules.
     "rule-set:geosite-private": system
-    "+.lan": system
-    "+.local": system
-    "+.localdomain": system
-    "+.home.arpa": system
+    "+.lan,+.local,+.localdomain,+.home.arpa,+.localhost": system
+    "rule-set:sociallib-domains":
+      - "https://1.1.1.1/dns-query#VPN"
+      - "https://8.8.8.8/dns-query#VPN"
+    "rule-set:push-direct,important-direct":
+      - "https://1.1.1.1/dns-query#DIRECT"
+      - "https://8.8.8.8/dns-query#DIRECT"
     "rule-set:itdog-discord-domains":
       - "https://1.1.1.1/dns-query#Discord"
       - "https://8.8.8.8/dns-query#Discord"
-    "rule-set:youtube":
-      - "https://1.1.1.1/dns-query#YouTube"
-      - "https://8.8.8.8/dns-query#YouTube"
     "rule-set:telegram-domains":
-      - "https://1.1.1.1/dns-query#VPN"
-      - "https://8.8.8.8/dns-query#VPN"
-    "rule-set:sociallib-domains":
       - "https://1.1.1.1/dns-query#VPN"
       - "https://8.8.8.8/dns-query#VPN"
     "rule-set:force-vpn-domains":
       - "https://1.1.1.1/dns-query#VPN"
       - "https://8.8.8.8/dns-query#VPN"
-    "+.2ip.ru":
+    "rule-set:youtube":
+      - "https://1.1.1.1/dns-query#YouTube"
+      - "https://8.8.8.8/dns-query#YouTube"
+    "+.playlist.ttvnw.net":
+      - "https://1.1.1.1/dns-query#DIRECT"
+      - "https://8.8.8.8/dns-query#DIRECT"
+    "rule-set:ai,tiktok-domains,twitch-domains,ip-check,tiktok-cdn":
       - "https://1.1.1.1/dns-query#VPN"
       - "https://8.8.8.8/dns-query#VPN"
-    "rule-set:geosite-ru,geosite-ru-davoyan":
+    "rule-set:torrent-trackers":
+      - "https://1.1.1.1/dns-query#DIRECT"
+      - "https://8.8.8.8/dns-query#DIRECT"
+    "rule-set:ru-bundle,refilter_domains,category-ban-ru":
+      - "https://1.1.1.1/dns-query#VPN"
+      - "https://8.8.8.8/dns-query#VPN"
+    "rule-set:regional-direct,geosite-ru,geosite-ru-davoyan":
       - "https://common.dot.dns.yandex.net/dns-query#DIRECT"
       - "https://1.1.1.1/dns-query#DIRECT"
+    "rule-set:itdog-cloudflare-domains,hetzner-domains":
+      - "https://1.1.1.1/dns-query#VPN"
+      - "https://8.8.8.8/dns-query#VPN"
+    # These are real address lookups, including when the client is using fake-ip.
+    "+.msftconnecttest.com,+.msftncsi.com,captive.apple.com,connectivitycheck.gstatic.com":
+      - "https://1.1.1.1/dns-query#DIRECT"
+      - "https://8.8.8.8/dns-query#DIRECT"
+    "+.ntp.org,time.windows.com,time.nist.gov,+.time.apple.com,+.time.google.com":
+      - "https://1.1.1.1/dns-query#DIRECT"
+      - "https://8.8.8.8/dns-query#DIRECT"
 
 ${PROXIES_BLOCK}
 
@@ -937,28 +957,27 @@ rule-providers:
     interval: 0
   ip-check:
     type: inline
-    behavior: classical
+    behavior: domain
     payload:
-      - "DOMAIN-SUFFIX,2ip.ru"
-      - "DOMAIN,ipwho.is"
-      - "DOMAIN-SUFFIX,ipify.org"
-      - "DOMAIN,api.myip.com"
-      - "DOMAIN,ipapi.co"
-      - "DOMAIN,ident.me"
-      - "DOMAIN,ip-api.com"
-      - "DOMAIN,ipinfo.io"
-      - "DOMAIN,api.ip.sb"
-      - "DOMAIN-SUFFIX,2ip.io"
-      - "DOMAIN,flclashx.app"
+      - "+.2ip.ru"
+      - "ipwho.is"
+      - "+.ipify.org"
+      - "api.myip.com"
+      - "ipapi.co"
+      - "ident.me"
+      - "ip-api.com"
+      - "ipinfo.io"
+      - "api.ip.sb"
+      - "+.2ip.io"
+      - "flclashx.app"
   push-direct:
     type: inline
-    behavior: classical
+    behavior: domain
     payload:
-      - "DOMAIN-SUFFIX,push.apple.com"
-      - "DOMAIN,fcm.googleapis.com"
-      - "DOMAIN,fcm-xmpp.googleapis.com"
-      - "DOMAIN-SUFFIX,mtalk.google.com"
-      - "AND,((NETWORK,tcp),(DST-PORT,5223),(IP-CIDR,17.0.0.0/8,no-resolve))"
+      - "+.push.apple.com"
+      - "fcm.googleapis.com"
+      - "fcm-xmpp.googleapis.com"
+      - "+.mtalk.google.com"
   force-vpn-domains:
     type: inline
     behavior: domain
@@ -1142,13 +1161,81 @@ rule-providers:
       - "AND,((OR,((PROCESS-NAME,steam.exe),(PROCESS-NAME,steamwebhelper.exe))),(OR,((DOMAIN-SUFFIX,steamcontent.com),(DOMAIN-SUFFIX,steamstatic.com),(DOMAIN-SUFFIX,steampowered.com))))"
   tiktok-cdn:
     type: inline
-    behavior: classical
+    behavior: domain
     payload:
-      - "DOMAIN-SUFFIX,byteoversea.com"
-      - "DOMAIN-SUFFIX,byteoversea.net"
-      - "DOMAIN-SUFFIX,ibytedtos.com"
-      - "DOMAIN-SUFFIX,ibyteimg.com"
-      - "DOMAIN,open.tiktokapis.com"
+      - "+.byteoversea.com"
+      - "+.byteoversea.net"
+      - "+.ibytedtos.com"
+      - "+.ibyteimg.com"
+      - "open.tiktokapis.com"
+
+  important-direct:
+    type: inline
+    behavior: domain
+    payload:
+      - "+.sberbank.ru"
+      - "+.sber.ru"
+      - "+.gosuslugi.ru"
+      - "+.tbank.ru"
+      - "+.tinkoff.ru"
+      - "+.vtb.ru"
+      - "+.alfabank.ru"
+      - "+.sber.pro"
+      - "+.tbank-online.com"
+  regional-direct:
+    type: inline
+    behavior: domain
+    payload:
+      - "+.ru"
+      - "+.su"
+      - "+.xn--p1ai"
+      - "+.xn--80adxhks"
+      - "+.xn--p1acf"
+      - "+.xn--d1acj3b"
+      - "+.xn--80asehdb"
+      - "+.xn--80aswg"
+      - "+.xn--c1avg"
+      - "+.moscow"
+      - "+.tatar"
+      - "+.yandex"
+      - "+.2gis.com"
+      - "+.avito.st"
+      - "+.boosty.to"
+      - "+.chizhik.club"
+      - "+.ddos-guard.net"
+      - "+.dzen.com"
+      - "+.emias.info"
+      - "+.lenta.com"
+      - "+.mradx.net"
+      - "+.my.com"
+      - "+.my.games"
+      - "+.mycdn.me"
+      - "+.ok.me"
+      - "+.okko.tv"
+      - "+.oklive.app"
+      - "+.ozon.com"
+      - "+.ozonusercontent.com"
+      - "+.qiwi.com"
+      - "+.qrator.net"
+      - "+.ruvds.com"
+      - "+.tamtam.chat"
+      - "+.timeweb.cloud"
+      - "+.timeweb.com"
+      - "+.userapi.com"
+      - "+.vk-cdn.net"
+      - "+.vk-portal.net"
+      - "+.vk.cc"
+      - "+.vk.cloud"
+      - "+.vk.com"
+      - "+.vk.company"
+      - "+.vk.link"
+      - "+.vk.me"
+      - "+.vk.team"
+      - "+.vkuser.net"
+      - "+.wbstatic.net"
+      - "+.whoosh.bike"
+      - "+.ya.cc"
+      - "+.by"
 
 rules:
   - "DOMAIN-SUFFIX,lan,DIRECT"
@@ -1163,15 +1250,8 @@ rules:
   - "AND,((NETWORK,udp),(RULE-SET,sociallib-domains)),REJECT"
 
   - "RULE-SET,push-direct,DIRECT"
-  - "DOMAIN-SUFFIX,sberbank.ru,DIRECT"
-  - "DOMAIN-SUFFIX,sber.ru,DIRECT"
-  - "DOMAIN-SUFFIX,gosuslugi.ru,DIRECT"
-  - "DOMAIN-SUFFIX,tbank.ru,DIRECT"
-  - "DOMAIN-SUFFIX,tinkoff.ru,DIRECT"
-  - "DOMAIN-SUFFIX,vtb.ru,DIRECT"
-  - "DOMAIN-SUFFIX,alfabank.ru,DIRECT"
-  - "DOMAIN-SUFFIX,sber.pro,DIRECT"
-  - "DOMAIN-SUFFIX,tbank-online.com,DIRECT"
+  - "AND,((NETWORK,tcp),(DST-PORT,5223),(IP-CIDR,17.0.0.0/8,no-resolve)),DIRECT"
+  - "RULE-SET,important-direct,DIRECT"
   - "PROCESS-NAME-REGEX,(?i)^(tailscale|tailscaled|wireguard|anydesk|rustdesk)([.]exe)?$,DIRECT"
 
   # Keep voice and messaging ahead of game processes and shared CDN ranges.
@@ -1226,56 +1306,7 @@ rules:
   - "AND,((NETWORK,udp),(OR,((RULE-SET,ru-bundle),(RULE-SET,refilter_domains),(RULE-SET,category-ban-ru)))),REJECT"
 
   - "RULE-SET,ru-apps,DIRECT"
-  - "DOMAIN-SUFFIX,ru,DIRECT"
-  - "DOMAIN-SUFFIX,su,DIRECT"
-  - "DOMAIN-SUFFIX,xn--p1ai,DIRECT"
-  - "DOMAIN-SUFFIX,xn--80adxhks,DIRECT"
-  - "DOMAIN-SUFFIX,xn--p1acf,DIRECT"
-  - "DOMAIN-SUFFIX,xn--d1acj3b,DIRECT"
-  - "DOMAIN-SUFFIX,xn--80asehdb,DIRECT"
-  - "DOMAIN-SUFFIX,xn--80aswg,DIRECT"
-  - "DOMAIN-SUFFIX,xn--c1avg,DIRECT"
-  - "DOMAIN-SUFFIX,moscow,DIRECT"
-  - "DOMAIN-SUFFIX,tatar,DIRECT"
-  - "DOMAIN-SUFFIX,yandex,DIRECT"
-  - "DOMAIN-SUFFIX,2gis.com,DIRECT"
-  - "DOMAIN-SUFFIX,avito.st,DIRECT"
-  - "DOMAIN-SUFFIX,boosty.to,DIRECT"
-  - "DOMAIN-SUFFIX,chizhik.club,DIRECT"
-  - "DOMAIN-SUFFIX,ddos-guard.net,DIRECT"
-  - "DOMAIN-SUFFIX,dzen.com,DIRECT"
-  - "DOMAIN-SUFFIX,emias.info,DIRECT"
-  - "DOMAIN-SUFFIX,lenta.com,DIRECT"
-  - "DOMAIN-SUFFIX,mradx.net,DIRECT"
-  - "DOMAIN-SUFFIX,my.com,DIRECT"
-  - "DOMAIN-SUFFIX,my.games,DIRECT"
-  - "DOMAIN-SUFFIX,mycdn.me,DIRECT"
-  - "DOMAIN-SUFFIX,ok.me,DIRECT"
-  - "DOMAIN-SUFFIX,okko.tv,DIRECT"
-  - "DOMAIN-SUFFIX,oklive.app,DIRECT"
-  - "DOMAIN-SUFFIX,ozon.com,DIRECT"
-  - "DOMAIN-SUFFIX,ozonusercontent.com,DIRECT"
-  - "DOMAIN-SUFFIX,qiwi.com,DIRECT"
-  - "DOMAIN-SUFFIX,qrator.net,DIRECT"
-  - "DOMAIN-SUFFIX,ruvds.com,DIRECT"
-  - "DOMAIN-SUFFIX,tamtam.chat,DIRECT"
-  - "DOMAIN-SUFFIX,timeweb.cloud,DIRECT"
-  - "DOMAIN-SUFFIX,timeweb.com,DIRECT"
-  - "DOMAIN-SUFFIX,userapi.com,DIRECT"
-  - "DOMAIN-SUFFIX,vk-cdn.net,DIRECT"
-  - "DOMAIN-SUFFIX,vk-portal.net,DIRECT"
-  - "DOMAIN-SUFFIX,vk.cc,DIRECT"
-  - "DOMAIN-SUFFIX,vk.cloud,DIRECT"
-  - "DOMAIN-SUFFIX,vk.com,DIRECT"
-  - "DOMAIN-SUFFIX,vk.company,DIRECT"
-  - "DOMAIN-SUFFIX,vk.link,DIRECT"
-  - "DOMAIN-SUFFIX,vk.me,DIRECT"
-  - "DOMAIN-SUFFIX,vk.team,DIRECT"
-  - "DOMAIN-SUFFIX,vkuser.net,DIRECT"
-  - "DOMAIN-SUFFIX,wbstatic.net,DIRECT"
-  - "DOMAIN-SUFFIX,whoosh.bike,DIRECT"
-  - "DOMAIN-SUFFIX,ya.cc,DIRECT"
-  - "DOMAIN-SUFFIX,by,DIRECT"
+  - "RULE-SET,regional-direct,DIRECT"
   - "RULE-SET,geosite-ru,DIRECT"
   - "RULE-SET,geosite-ru-davoyan,DIRECT"
 

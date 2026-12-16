@@ -322,18 +322,11 @@
 
 <script src="speedtest.js"></script>
 <script>
-// Detect client IP from server response header or API
+// Read the address without starting a measurement or consuming MTR quota.
 (async function detectIP() {
   try {
-    const r = await fetch('__DIAG_PATH__api/mtr', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: 'count=1&detect_only=1'
-    });
-    const d = await r.json();
-    if (d.target) {
-      document.getElementById('client-ip').textContent = d.target;
-    }
+    const r = await fetch('__DIAG_PATH__api/st/getip', {cache: 'no-store'});
+    if (r.ok) document.getElementById('client-ip').textContent = (await r.text()).trim();
   } catch { /* non-critical */ }
 })();
 
@@ -345,8 +338,8 @@ async function runMtr() {
 
   // Validate input
   const countInput = document.getElementById('pkt-count');
-  const count = parseInt(countInput.value, 10);
-  if (isNaN(count) || count < 1 || count > 100) {
+  const count = Number(countInput.value);
+  if (!/^[1-9][0-9]{0,2}$/.test(countInput.value) || !Number.isInteger(count) || count > 100) {
     statusEl.innerHTML = '<span class="status-tag tag-error">Packet count must be 1–100</span>';
     return;
   }
@@ -354,26 +347,28 @@ async function runMtr() {
   btn.disabled = true;
   spinner.classList.add('active');
   resultEl.style.display = 'none';
-  statusEl.innerHTML = '<span class="status-tag tag-info">Running MTR… this may take up to ' +
-    (count * 3) + ' seconds</span>';
+  statusEl.innerHTML = '<span class="status-tag tag-info">Running MTR… this may take up to 150 seconds</span>';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 165000);
 
   try {
     const resp = await fetch('__DIAG_PATH__api/mtr', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
+      signal: controller.signal,
       body: JSON.stringify({count})
     });
-
-    const data = await resp.json();
-    spinner.classList.remove('active');
-    btn.disabled = false;
 
     if (resp.status === 429) {
       statusEl.innerHTML = '<span class="status-tag tag-warn">Rate limit reached — please wait 60 seconds</span>';
       return;
     }
 
-    if (data.success) {
+    if (!resp.headers.get('content-type')?.includes('application/json')) {
+      throw new Error('HTTP ' + resp.status);
+    }
+    const data = await resp.json();
+    if (resp.ok && data.success) {
       document.getElementById('client-ip').textContent = data.target || '';
       statusEl.innerHTML = '<span class="status-tag tag-ok">MTR complete — ' +
         count + ' packets to ' + (data.target || 'your IP') + '</span>';
@@ -385,9 +380,11 @@ async function runMtr() {
     }
     resultEl.style.display = 'block';
   } catch (err) {
+    statusEl.innerHTML = '<span class="status-tag tag-error">Request failed: ' + escHtml(String(err)) + '</span>';
+  } finally {
+    clearTimeout(timer);
     spinner.classList.remove('active');
     btn.disabled = false;
-    statusEl.innerHTML = '<span class="status-tag tag-error">Request failed: ' + escHtml(String(err)) + '</span>';
   }
 }
 
@@ -409,8 +406,9 @@ function toggleSpeedTest() {
   const status = document.getElementById('speed-status');
 
   if (st && st.getState() === 3) {
-    st.abort();
+    const previous = st;
     st = null;
+    previous.abort();
     speedUI(false);
     status.innerHTML = '<span class="status-tag tag-warn">Aborted</span>';
     return;
@@ -422,6 +420,8 @@ function toggleSpeedTest() {
   ['dl-note','ul-note'].forEach(id => { document.getElementById(id).textContent = ''; });
 
   st = new Speedtest();
+  const current = st;
+  let failed = false;
   // All URLs are relative to speedtest_worker.js (served from the diag root)
   st.setParameter('url_dl',   'testfiles/test-100m.bin');
   st.setParameter('url_ul',   'api/st/up');
@@ -431,6 +431,8 @@ function toggleSpeedTest() {
   st.setParameter('telemetry_level', 0);  // no telemetry, no database
 
   st.onupdate = function (d) {
+    if (st !== current) return;
+    if ([d.dlStatus,d.ulStatus,d.pingStatus].includes('Fail')) failed = true;
     if (d.dlStatus)     document.getElementById('dl-speed').textContent   = d.dlStatus;
     if (d.ulStatus)     document.getElementById('ul-speed').textContent   = d.ulStatus;
     if (d.pingStatus)   document.getElementById('ping-val').textContent   = d.pingStatus;
@@ -445,16 +447,18 @@ function toggleSpeedTest() {
   };
 
   st.onend = function (aborted) {
+    if (st !== current) return;
     speedUI(false);
     document.getElementById('dl-note').textContent = '';
     document.getElementById('ul-note').textContent = '';
-    if (!aborted)
-      status.innerHTML = '<span class="status-tag tag-ok">Done</span>';
+    status.innerHTML = failed || aborted
+      ? '<span class="status-tag tag-error">Test incomplete</span>'
+      : '<span class="status-tag tag-ok">Done</span>';
     st = null;
   };
 
   speedUI(true);
-  st.start();
+  try { current.start(); } catch (err) { current.onend(true); }
 }
 </script>
 </body>
