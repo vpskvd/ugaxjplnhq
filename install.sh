@@ -1043,6 +1043,7 @@ EOF
     }
     location ~ ^/__json_sub/(?<json_sub_id>[^/]+)\$ {
         internal;
+        proxy_hide_header Subscription-Userinfo;
         proxy_redirect off;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -1055,6 +1056,7 @@ EOF
 
     location /${json_path} {
         if (\$hack = 1) { return 404; }
+        proxy_hide_header Subscription-Userinfo;
         proxy_redirect off;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -1064,6 +1066,7 @@ EOF
     }
     location /${json_path}/ {
         if (\$hack = 1) { return 404; }
+        proxy_hide_header Subscription-Userinfo;
         proxy_redirect off;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;

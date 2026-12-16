@@ -31,6 +31,17 @@ def panel_profile():
 
 
 class RoutingTest(unittest.TestCase):
+    def test_nginx_hides_usage_only_for_json_subscriptions(self):
+        script = (ROOT / "install.sh").read_text(encoding="utf-8")
+        locations = re.findall(r"^    location ([^\n]+) \{\n(.*?)^    \}$", script, re.M | re.S)
+        hide = re.compile(r"^\s*proxy_hide_header\s+Subscription-Userinfo\s*;", re.I | re.M)
+        self.assertCountEqual([path for path, body in locations if hide.search(body)], [
+            "/${json_path}",
+            "/${json_path}/",
+            r"~ ^/__json_sub/(?<json_sub_id>[^/]+)\$",
+        ])
+        self.assertEqual(len(hide.findall(script)), 3)
+
     def test_reality_always_has_hybrid_key_support(self):
         key = "support-x25519mlkem768"
         for network in ("tcp", "xhttp"):
