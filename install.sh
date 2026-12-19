@@ -82,17 +82,17 @@ XUI_SH_SHA256_V3120="dab9bd27efcf6d00092da2ea8bf9d56f17aab08745e1264c41da2df6052
 
 # Pinned SHA-256 checksums for installer assets
 declare -A ASSET_SHA256=(
-    ["assets/clash/clash.yaml"]="70f4fb324e03490ac9c4a5d7240ce28f6665ac70d37ed65f80294f8456af9ba3"
+    ["assets/clash/clash.yaml"]="70761d28a284b0065e265cc1f538d775b9582e28ab647c257c664a1a876566b7"
     ["assets/diagnostics/index.html"]="332bddf26b3d1a61f92132f9940f534a1cd9fdddf83bf8a9bf32b842f3ce0f97"
     ["assets/diagnostics/librespeed/speedtest.js"]="3a68c913367f4839bab620f136d43b4d797b9f622b9dbda4f1750b6bd8260ee3"
     ["assets/diagnostics/librespeed/speedtest_worker.js"]="5f719e808a14467a21d1f0202149b870a6f7b4052ff22a4754b0d7028043a96c"
-    ["assets/diagnostics/mtr-backend.py"]="86f39d3933e8fa644c0258cb3c36968752059bbc9c9a62a45b46bc6e52369ec8"
-    ["assets/json/dns.json"]="9c5249fdf6e4a6b5b907e7920da8a55812fc1475454dae5eb7e07c0f80cf602f"
-    ["assets/json/rules.json"]="dab8d6e1676cfb19f0ffa724d7687a50e8acc4cca284a3e1fe24b21186be136e"
+    ["assets/diagnostics/mtr-backend.py"]="39be884376baadbf585305fd955f7938d91bf6f8cbd1f9cf2746f38862e3a920"
+    ["assets/json/dns.json"]="c0d315792e5e74823470d925b117468826015e5c414dca977abda82571c7bb78"
+    ["assets/json/rules.json"]="ec0ec0728da4fd18388ba9e4a697a2a9a347b01b164f60fd9aa3afbf87144b97"
     ["assets/panel-screen.py"]="25bd72da986da973ec9fa5297a53ac1b2b6bfbf75a6e9905feb233d046893812"
     ["assets/preserve.py"]="99fa326b63c2a15aa4f6ce576a051638f29c9d2dfc543b5641d7bc5a53862194"
-    ["assets/reality.py"]="b203cc225b93ee3ca2ce6074ac24f9bef531080cb1092094cdd15910677dd0b1"
-    ["assets/transaction.py"]="dde38cf17f9028712e024068705dabd44d5cafbdaea1b8d329997a317deb4467"
+    ["assets/reality.py"]="6cf648b96b27c0e3cbcd783fda4b73bec767fb8b2d8d31095648695bc1f3596e"
+    ["assets/transaction.py"]="3fe1fe49f5fe9ef08cf96345db128557c3bfdb7c3794dc85c06e39867d99cc72"
     ["assets/verify.py"]="28cb90bf4deca06688f85065a8b1f7550d5a5bdbd841285b311268b6537b7143"
 )
 declare -A SITE_SHA256=(
@@ -956,7 +956,7 @@ configure_nginx() {
         http2_listen=" http2"
     fi
 
-    local tcp_server="server 127.0.0.1:8443 max_fails=1 fail_timeout=5s;"
+    local tcp_server="server 127.0.0.1:8443 max_fails=0;"
     local tcp_backup="server unix:/run/3x-ui-pro-tcp-site.sock backup;"
     local xhttp_server="server 127.0.0.1:8444;"
     if [[ "$tcp_enabled" == 0 ]]; then
@@ -1326,6 +1326,7 @@ install_clash_sub() {
         local current
         current=$(sha256sum "$dst" | cut -d' ' -f1)
         if [[ "$current" != "${ASSET_SHA256[assets/clash/clash.yaml]}" &&
+            "$current" != 70f4fb324e03490ac9c4a5d7240ce28f6665ac70d37ed65f80294f8456af9ba3 &&
             "$current" != 702eedcc539252737bdfd60e36478769fd4a9e63a88b1418554bda8a5b96e3e7 ]] &&
             ! python3 -I "$STATE_TOOL" template-owned "$BACKUP_DIR"; then
             printf 'Preserved customized Clash template. New defaults saved next to it.\n' >&"$status_fd"
@@ -1375,6 +1376,7 @@ install_diagnostics() {
     create_test_file "$testfiles/test-100m.bin" 104857600
     create_test_file "$testfiles/test-1g.bin" 1073741824
     install -D -m 755 "$STAGE_DIR/assets/diagnostics/mtr-backend.py" "$backend_script"
+    install -m 644 "$STAGE_DIR/assets/json/"{dns,rules}.json /usr/local/lib/3x-ui-pro/
     install -D -m 755 "$STAGE_DIR/assets/verify.py" /usr/local/lib/3x-ui-pro/verify.py
 
 
@@ -1427,6 +1429,8 @@ tune_system() {
         "net.core.default_qdisc=fq"
         "net.ipv4.tcp_congestion_control=bbr"
         "fs.file-max=2097152"
+        "net.ipv4.tcp_syncookies=1"
+        "net.ipv4.tcp_max_syn_backlog=4096"
         "net.ipv4.tcp_timestamps=1"
         "net.ipv4.tcp_sack=1"
         "net.ipv4.tcp_window_scaling=1"

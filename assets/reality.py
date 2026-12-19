@@ -7,7 +7,7 @@ import subprocess
 
 
 SNIFFING = {"enabled": True, "destOverride": ["http", "tls", "quic", "fakedns"],
-            "metadataOnly": False, "routeOnly": False}
+            "metadataOnly": False, "routeOnly": True}
 INBOUNDS = {"xhttp": (1, 8444, 9444), "tcp": (2, 8443, 9443)}
 
 
@@ -50,7 +50,7 @@ def create_inbound(cur, network, location):
     cur.execute(
         """INSERT INTO inbounds (user_id, up, down, total, remark, enable, expiry_time, listen,
            port, protocol, settings, stream_settings, tag, sniffing, sub_sort_index)
-           VALUES (1,0,0,0,?,1,0,'',?,'vless',?,?,?,?,?)""",
+           VALUES (1,0,0,0,?,1,0,'127.0.0.1',?,'vless',?,?,?,?,?)""",
         (f"{location}-{index}", port, json.dumps({"clients": [], "decryption": "none", "fallbacks": []}),
          json.dumps(new_stream(network), separators=(",", ":")), f"inbound-{port}",
          json.dumps(SNIFFING, separators=(",", ":")), index),

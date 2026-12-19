@@ -50,6 +50,8 @@ FIXED = [
     HOOK,
     SYSCTL,
     Path("/usr/local/lib/3x-ui-pro/mtr-backend.py"),
+    Path("/usr/local/lib/3x-ui-pro/dns.json"),
+    Path("/usr/local/lib/3x-ui-pro/rules.json"),
     Path("/var/www/html/index.html"),
     Path("/var/www/site-tcp/index.html"),
     Path("/var/www/site-xhttp/index.html"),

@@ -28,7 +28,7 @@ values = [
 ]
 with tempfile.TemporaryDirectory() as work:
     f = Path(work) / "fixture.yaml"
-    for value in values:
+    for network, value in [(net, sid) for net in ("tcp", "xhttp") for sid in values]:
         node = dict(
             name="Example",
             type="vless",
@@ -37,8 +37,12 @@ with tempfile.TemporaryDirectory() as work:
             tls=True,
             servername="example.invalid",
             uuid=str(uuid.UUID(int=1)),
-            network="tcp",
+            network=network,
         )
+        if network == "xhttp":
+            node["xhttp-opts"] = {"path": "/test", "host": "example.invalid", "mode": "auto"}
+        else:
+            node["flow"] = "xtls-rprx-vision"
         node["reality-opts"] = {
             "public-key": base64.urlsafe_b64encode(bytes(range(1, 33))).decode().rstrip("="),
             "short-id": value,
@@ -61,4 +65,4 @@ with tempfile.TemporaryDirectory() as work:
         )
         if result.returncode:
             raise RuntimeError("Mihomo rejected a generated profile")
-print("PASS: 9 REALITY short IDs unchanged and accepted by Mihomo")
+print("PASS: 9 REALITY short IDs unchanged and accepted by Mihomo over TCP and XHTTP")

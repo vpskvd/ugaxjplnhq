@@ -22,7 +22,7 @@ import time
 import yaml
 
 LO = "127.0.0.1"
-ROUTES = ("VPN", "YouTube", "Discord", "DIRECT")
+ROUTES = ("VPN", "YouTube", "Telegram", "DIRECT")
 DNS_LABELS = (*ROUTES, "system", "default", "bootstrap")
 DNS_IPS = {label: "192.0.2." + str(i + 10) for i, label in enumerate(DNS_LABELS)}
 DNS_BY_IP = {ip: label for label, ip in DNS_IPS.items()}
@@ -120,6 +120,8 @@ def make_cfg(template, dest, cache, stack, udp, fake):
         v["type"] = "file"
         v["path"] = "./" + path.name
     dns = cfg["dns"]
+    # Stub DNS is on loopback. Keep resolver tests independent of IP routing.
+    dns["respect-rules"] = False
     dns["use-system-hosts"] = dns["use-hosts"] = False
     dns["enhanced-mode"] = "fake-ip" if fake else "redir-host"
     endpoints = {}
@@ -137,6 +139,8 @@ def make_cfg(template, dest, cache, stack, udp, fake):
         return [endpoints[groups.pop()]]
 
     for key in ("nameserver", "direct-nameserver", "default-nameserver", "proxy-server-nameserver"):
+        if key not in dns:
+            continue
         dns[key] = substitute(
             dns[key], {"nameserver": "default", "direct-nameserver": "DIRECT"}.get(key, "bootstrap")
         )
@@ -227,60 +231,49 @@ def probe(port, network, host, target_port, logs):
 
 
 CASES = [
-    ("printer.lan", "DIRECT", "system"),
-    ("service.local", "DIRECT", "system"),
-    ("lab.localhost", "DIRECT", "system"),
-    ("login.home.arpa", "DIRECT", "system"),
+    ("printer.lan", "DIRECT", "default"),
+    ("service.local", "DIRECT", "default"),
     ("sber.ru", "DIRECT", "DIRECT"),
     ("gosuslugi.ru", "DIRECT", "DIRECT"),
-    ("vk.com", "DIRECT", "DIRECT"),
-    ("sample.by", "DIRECT", "DIRECT"),
-    ("fcm.googleapis.com", "DIRECT", "DIRECT"),
-    ("mtalk.google.com", "DIRECT", "DIRECT"),
-    ("push.apple.com", "DIRECT", "DIRECT"),
-    ("discord.com", "Discord", "Discord"),
-    ("voice.discord.media", "Discord", "Discord"),
-    ("t.me", "VPN", "VPN"),
-    ("telegram.org", "VPN", "VPN"),
-    ("gitverse.ru", "VPN", "VPN"),
-    ("mangalib.me", "VPN", "VPN"),
-    ("youtube.com", "YouTube", "YouTube"),
-    ("www.youtube.by", "YouTube", "YouTube"),
-    ("video.googlevideo.com", "YouTube", "YouTube"),
-    ("ads.youtube.com", "REJECT", None),
-    ("playlist.ttvnw.net", "DIRECT", "DIRECT"),
-    ("www.twitch.tv", "VPN", "VPN"),
-    ("2ip.ru", "VPN", "VPN"),
-    ("api.ipify.org", "VPN", "VPN"),
-    ("chatgpt.com", "VPN", "VPN"),
-    ("www.tiktok.com", "VPN", "VPN"),
-    ("open.tiktokapis.com", "VPN", "VPN"),
-    ("joyreactor.cc", "VPN", "VPN"),
-    ("abook-club.ru", "VPN", "VPN"),
-    ("003.su", "VPN", "VPN"),
-    ("9.rarbg.to", "DIRECT", "DIRECT"),
+    ("vk.com", "DIRECT", "default"),
+    ("fcm.googleapis.com", "DIRECT", "default"),
+    ("mtalk.google.com", "DIRECT", "default"),
+    ("push.apple.com", "DIRECT", "default"),
+    ("faceit.com", "DIRECT", "default"),
+    ("discord.com", "VPN", "default"),
+    ("voice.discord.media", "VPN", "default"),
+    ("t.me", "Telegram", "default"),
+    ("telegram.org", "Telegram", "default"),
+    ("149.154.167.50", "Telegram", None),
+    ("youtube.com", "YouTube", "default"),
+    ("video.googlevideo.com", "YouTube", "default"),
+    ("www.twitch.tv", "VPN", "default"),
+    ("api.ipify.org", "VPN", "default"),
+    ("chatgpt.com", "VPN", "default"),
     ("1rx.io", "REJECT", None),
-    ("hetzner.com", "VPN", "VPN"),
-    ("example.org", "DIRECT", "VPN"),
+    ("example.org", "VPN", "default"),
+    ("192.168.10.12", "DIRECT", None),
+    ("17.0.0.1", "DIRECT", None),
+    ("77.88.8.8", "DIRECT", None),
+    ("1.1.1.1", "VPN", None),
 ]
 
 UDP_CASES = [
     ("youtube.com", 443, "REJECT"),
     ("youtube.com", 8443, "YouTube"),
-    ("discord.com", 443, "Discord"),
-    ("voice.discord.media", 51000, "Discord"),
-    ("35.213.129.2", 19294, "Discord"),
-    ("35.213.129.2", 65535, "Discord"),
-    ("35.213.129.2", 19345, "VPN"),
-    ("t.me", 443, "VPN"),
-    ("149.154.167.50", 443, "VPN"),
-    ("gitverse.ru", 443, "VPN"),
-    ("mangalib.me", 443, "VPN"),
-    ("open.tiktokapis.com", 443, "VPN"),
-    ("003.su", 443, "VPN"),
-    ("1.1.1.1", 443, "VPN"),
-    ("192.168.10.12", 443, "DIRECT"),
-    ("example.org", 443, "DIRECT"),
+    ("discord.com", 443, "REJECT"),
+    ("voice.discord.media", 51000, "VPN"),
+    ("35.213.129.2", 19312, "VPN"),
+    ("35.213.129.2", 19328, "VPN"),
+    ("t.me", 443, "REJECT"),
+    ("t.me", 8443, "Telegram"),
+    ("149.154.167.50", 8443, "Telegram"),
+    ("1.1.1.1", 443, "REJECT"),
+    ("192.168.10.12", 443, "REJECT"),
+    ("192.168.10.12", 9000, "DIRECT"),
+    ("example.org", 443, "REJECT"),
+    ("example.org", 8443, "VPN"),
+    ("api.ipify.org", 8443, "VPN"),
 ]
 
 
@@ -337,14 +330,12 @@ def verify(args, template, udp, fake, outcomes):
 
         if fake:
             for name, expected in [
-                ("printer.lan", "system"),
-                ("box.home.arpa", "system"),
+                ("printer.lan", "default"),
+                ("device.local", "default"),
+                ("sber.ru", "DIRECT"),
                 ("voice.discord.media", "fake"),
                 ("www.youtube.com", "fake"),
-                ("time.nist.gov", "DIRECT"),
-                ("time.windows.com", "DIRECT"),
                 ("example.org", "fake"),
-                ("connectivitycheck.gstatic.com", "DIRECT"),
             ]:
                 record("fake-ip", name, dns_lookup(cfg["dns"]["listen"], name), expected)
             return
@@ -355,7 +346,7 @@ def verify(args, template, udp, fake, outcomes):
                 chosen, matched = probe(port, "tcp", name, 443, logs)
                 record("tcp", name, chosen, action, matched)
         for name, number, expected in UDP_CASES:
-            if not udp and expected in ("Discord", "VPN", "YouTube"):
+            if not udp and expected in ("Telegram", "VPN", "YouTube"):
                 expected = "REJECT"
             chosen, matched = probe(port, "udp", name, number, logs)
             record("udp" if udp else "udp-disabled", f"{name}:{number}", chosen, expected, matched)

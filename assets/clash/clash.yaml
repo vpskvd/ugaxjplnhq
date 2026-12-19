@@ -1,1338 +1,259 @@
 mixed-port: 7890
 allow-lan: false
 bind-address: "127.0.0.1"
-mode: rule
-log-level: info
-ipv6: false
 tcp-concurrent: true
 find-process-mode: strict
-unified-delay: true
+mode: rule
+log-level: warning
+ipv6: false
 keep-alive-interval: 30
 keep-alive-idle: 30
-external-controller: 127.0.0.1:9090
-
+unified-delay: true
+geodata-loader: memconservative
 profile:
   store-selected: true
   store-fake-ip: true
-
 sniffer:
   enable: true
   force-dns-mapping: true
   parse-pure-ip: true
-  override-destination: false
-  skip-domain:
-    - +.vivox.com
   sniff:
     HTTP:
       ports:
         - 80
-        - "8080-8880"
+        - 8080-8880
+      override-destination: true
     TLS:
       ports:
         - 443
         - 8443
-    QUIC:
-      ports:
-        - 443
-        - 8443
   skip-dst-address:
-    - 224.0.0.0/4
+    - 0.0.0.0/8
     - 10.0.0.0/8
-    - 127.0.0.0/8
     - 100.64.0.0/10
-    - 172.16.0.0/12
+    - 127.0.0.0/8
     - 169.254.0.0/16
-    - 192.168.0.0/16
+    - 172.16.0.0/12
     - 192.0.0.0/24
-    - 198.18.0.0/15
+    - 192.0.2.0/24
+    - 192.88.99.0/24
+    - 192.168.0.0/16
     - 198.51.100.0/24
     - 203.0.113.0/24
-    - fc00::/7
-    - fe80::/10
-    - ff00::/8
-    - "::1/128"
-
+    - 224.0.0.0/3
+  skip-domain:
+    - +.vivox.com
 tun:
   enable: true
-  stack: mixed
+  stack: gvisor
+  mtu: 1400
+  auto-route: true
+  auto-detect-interface: true
   dns-hijack:
     - any:53
     - tcp://any:53
-  auto-route: true
-  auto-detect-interface: true
-  mtu: 1400
   strict-route: true
   route-exclude-address:
+    - 0.0.0.0/8
     - 10.0.0.0/8
-    - 127.0.0.0/8
     - 100.64.0.0/10
+    - 127.0.0.0/8
     - 169.254.0.0/16
     - 172.16.0.0/12
+    - 192.0.0.0/24
+    - 192.0.2.0/24
+    - 192.88.99.0/24
     - 192.168.0.0/16
-    - 224.0.0.0/4
-
+    - 198.51.100.0/24
+    - 203.0.113.0/24
+    - 224.0.0.0/3
 dns:
   enable: true
-  ipv6: false
-  prefer-h3: false
   use-hosts: true
-  use-system-hosts: true
-  cache-algorithm: arc
+  ipv6: false
   enhanced-mode: fake-ip
+  cache-algorithm: arc
+  prefer-h3: false
   fake-ip-range: 198.18.0.1/16
   fake-ip-filter:
-    - rule-set:geosite-private
     - +.lan
     - +.local
-    - +.localdomain
-    - +.home.arpa
-    - +.localhost
-    - +.msftconnecttest.com
-    - +.msftncsi.com
-    - captive.apple.com
-    - connectivitycheck.gstatic.com
-    - +.ntp.org
-    - time.windows.com
-    - time.nist.gov
-    - +.time.apple.com
-    - +.time.google.com
-    - stun.*.*
-    - stun.*.*.*
-    - +.stun.*.*
-    # Voice WebSockets can use fake IP. UDP continues to use the IP in the Ready event.
-    - +.xboxlive.com
-    - xbox.*.*.microsoft.com
-    - "*.*.stun.playstation.net"
-  respect-rules: false
+    - +.ru
+    - +.рф
+  respect-rules: true
   default-nameserver:
-    - https://1.1.1.1/dns-query
-    - https://8.8.8.8/dns-query
+    - 77.88.8.8
+    - 77.88.8.1
   proxy-server-nameserver:
-    - https://1.1.1.1/dns-query
-    - https://8.8.8.8/dns-query
-  nameserver:
-    - "https://1.1.1.1/dns-query#VPN"
-    - "https://8.8.8.8/dns-query#VPN"
-  direct-nameserver:
-    - https://1.1.1.1/dns-query
-    - https://8.8.8.8/dns-query
-  direct-nameserver-follow-policy: true
+    - https://77.88.8.8/dns-query
+    - https://77.88.8.1/dns-query
   nameserver-policy:
-    # A DNS query has no process or destination port. Keep domain precedence in step with rules.
-    "rule-set:geosite-private": system
-    "+.lan,+.local,+.localdomain,+.home.arpa,+.localhost": system
-    "rule-set:sociallib-domains":
-      - "https://1.1.1.1/dns-query#VPN"
-      - "https://8.8.8.8/dns-query#VPN"
-    "rule-set:push-direct,important-direct":
-      - "https://1.1.1.1/dns-query#DIRECT"
-      - "https://8.8.8.8/dns-query#DIRECT"
-    "rule-set:itdog-discord-domains":
-      - "https://1.1.1.1/dns-query#Discord"
-      - "https://8.8.8.8/dns-query#Discord"
-    "rule-set:telegram-domains":
-      - "https://1.1.1.1/dns-query#VPN"
-      - "https://8.8.8.8/dns-query#VPN"
-    "rule-set:force-vpn-domains":
-      - "https://1.1.1.1/dns-query#VPN"
-      - "https://8.8.8.8/dns-query#VPN"
-    "rule-set:youtube":
-      - "https://1.1.1.1/dns-query#YouTube"
-      - "https://8.8.8.8/dns-query#YouTube"
-    "+.playlist.ttvnw.net":
-      - "https://1.1.1.1/dns-query#DIRECT"
-      - "https://8.8.8.8/dns-query#DIRECT"
-    "rule-set:ai,tiktok-domains,twitch-domains,ip-check,tiktok-cdn":
-      - "https://1.1.1.1/dns-query#VPN"
-      - "https://8.8.8.8/dns-query#VPN"
-    "rule-set:torrent-trackers":
-      - "https://1.1.1.1/dns-query#DIRECT"
-      - "https://8.8.8.8/dns-query#DIRECT"
-    "rule-set:ru-bundle,refilter_domains,category-ban-ru":
-      - "https://1.1.1.1/dns-query#VPN"
-      - "https://8.8.8.8/dns-query#VPN"
-    "rule-set:regional-direct,geosite-ru,geosite-ru-davoyan":
-      - "https://common.dot.dns.yandex.net/dns-query#DIRECT"
-      - "https://1.1.1.1/dns-query#DIRECT"
-    "rule-set:itdog-cloudflare-domains,hetzner-domains":
-      - "https://1.1.1.1/dns-query#VPN"
-      - "https://8.8.8.8/dns-query#VPN"
-    # These are real address lookups, including when the client is using fake-ip.
-    "+.msftconnecttest.com,+.msftncsi.com,captive.apple.com,connectivitycheck.gstatic.com":
-      - "https://1.1.1.1/dns-query#DIRECT"
-      - "https://8.8.8.8/dns-query#DIRECT"
-    "+.ntp.org,time.windows.com,time.nist.gov,+.time.apple.com,+.time.google.com":
-      - "https://1.1.1.1/dns-query#DIRECT"
-      - "https://8.8.8.8/dns-query#DIRECT"
+    +.ru,+.рф,+.su:
+      - https://77.88.8.8/dns-query
+      - https://77.88.8.1/dns-query
+  nameserver:
+    - https://8.8.8.8/dns-query
+    - https://1.1.1.1/dns-query
 
 ${PROXIES_BLOCK}
 
 proxy-groups:
   - name: VPN
-    icon: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Global.png
     type: select
     empty-fallback: REJECT
     proxies:
 ${PROXY_NAMES_BLOCK}
   - name: YouTube
-    icon: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/YouTube.png
     type: select
     empty-fallback: REJECT
     proxies:
 ${PROXY_NAMES_BLOCK}
-  - name: Discord
-    icon: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Discord.png
+  - name: Telegram
     type: select
     empty-fallback: REJECT
     proxies:
 ${PROXY_NAMES_BLOCK}
 
 rule-providers:
-  # Immutable snapshots. Refresh the URL and cache key together when releasing.
-  sociallib-domains:
-    type: inline
-    behavior: domain
-    payload:
-      # Sites and their dedicated mirrors.
-      - "+.anilib.me"
-      - "+.animelib.me"
-      - "+.animelib.org"
-      - "+.hentailib.me"
-      - "+.hentailib.one"
-      - "+.hentailib.org"
-      - "+.mangalib.me"
-      - "+.mangalib.org"
-      - "+.novelslib.me"
-      - "+.ranobelib.me"
-      - "+.shlib.life"
-      - "+.slashlib.me"
-      - "+.yaoilib.net"
-      # Shared accounts, API, image and video hosts.
-      - "+.lib.social"
-      - "+.cdnlibs.org"
-      - "+.cdnrulib.link"
-      - "+.hentaicdn.org"
-      - "+.imglib.info"
-      # Embedded frame on MangaLIB and RanobeLIB.
-      - "mixlib.me"
-      # External fallback player embedded by AnimeLIB.
-      - "+.kodikplayer.com"
-
-  geosite-private:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa"
-      - "+.10.in-addr.arpa"
-      - "+.100.100.in-addr.arpa"
-      - "+.100.51.198.in-addr.arpa"
-      - "+.101.100.in-addr.arpa"
-      - "+.102.100.in-addr.arpa"
-      - "+.103.100.in-addr.arpa"
-      - "+.104.100.in-addr.arpa"
-      - "+.105.100.in-addr.arpa"
-      - "+.106.100.in-addr.arpa"
-      - "+.107.100.in-addr.arpa"
-      - "+.108.100.in-addr.arpa"
-      - "+.109.100.in-addr.arpa"
-      - "+.110.100.in-addr.arpa"
-      - "+.111.100.in-addr.arpa"
-      - "+.112.100.in-addr.arpa"
-      - "+.113.0.203.in-addr.arpa"
-      - "+.113.100.in-addr.arpa"
-      - "+.114.100.in-addr.arpa"
-      - "+.115.100.in-addr.arpa"
-      - "+.116.100.in-addr.arpa"
-      - "+.117.100.in-addr.arpa"
-      - "+.118.100.in-addr.arpa"
-      - "+.119.100.in-addr.arpa"
-      - "+.120.100.in-addr.arpa"
-      - "+.121.100.in-addr.arpa"
-      - "+.122.100.in-addr.arpa"
-      - "+.123.100.in-addr.arpa"
-      - "+.124.100.in-addr.arpa"
-      - "+.125.100.in-addr.arpa"
-      - "+.126.100.in-addr.arpa"
-      - "+.127.100.in-addr.arpa"
-      - "+.127.in-addr.arpa"
-      - "+.16.172.in-addr.arpa"
-      - "+.168.192.in-addr.arpa"
-      - "+.17.172.in-addr.arpa"
-      - "+.18.172.in-addr.arpa"
-      - "+.19.172.in-addr.arpa"
-      - "+.2.0.192.in-addr.arpa"
-      - "+.20.172.in-addr.arpa"
-      - "+.21.172.in-addr.arpa"
-      - "+.22.172.in-addr.arpa"
-      - "+.23.172.in-addr.arpa"
-      - "+.24.172.in-addr.arpa"
-      - "+.25.172.in-addr.arpa"
-      - "+.254.169.in-addr.arpa"
-      - "+.255.255.255.255.in-addr.arpa"
-      - "+.26.172.in-addr.arpa"
-      - "+.27.172.in-addr.arpa"
-      - "+.28.172.in-addr.arpa"
-      - "+.29.172.in-addr.arpa"
-      - "+.30.172.in-addr.arpa"
-      - "+.31.172.in-addr.arpa"
-      - "+.64.100.in-addr.arpa"
-      - "+.65.100.in-addr.arpa"
-      - "+.66.100.in-addr.arpa"
-      - "+.67.100.in-addr.arpa"
-      - "+.68.100.in-addr.arpa"
-      - "+.69.100.in-addr.arpa"
-      - "+.70.100.in-addr.arpa"
-      - "+.71.100.in-addr.arpa"
-      - "+.72.100.in-addr.arpa"
-      - "+.73.100.in-addr.arpa"
-      - "+.74.100.in-addr.arpa"
-      - "+.75.100.in-addr.arpa"
-      - "+.76.100.in-addr.arpa"
-      - "+.77.100.in-addr.arpa"
-      - "+.78.100.in-addr.arpa"
-      - "+.79.100.in-addr.arpa"
-      - "+.8.b.d.0.1.0.0.2.ip6.arpa"
-      - "+.8.e.f.ip6.arpa"
-      - "+.80.100.in-addr.arpa"
-      - "+.81.100.in-addr.arpa"
-      - "+.82.100.in-addr.arpa"
-      - "+.83.100.in-addr.arpa"
-      - "+.84.100.in-addr.arpa"
-      - "+.85.100.in-addr.arpa"
-      - "+.86.100.in-addr.arpa"
-      - "+.87.100.in-addr.arpa"
-      - "+.88.100.in-addr.arpa"
-      - "+.89.100.in-addr.arpa"
-      - "+.9.e.f.ip6.arpa"
-      - "+.90.100.in-addr.arpa"
-      - "+.91.100.in-addr.arpa"
-      - "+.92.100.in-addr.arpa"
-      - "+.93.100.in-addr.arpa"
-      - "+.94.100.in-addr.arpa"
-      - "+.95.100.in-addr.arpa"
-      - "+.96.100.in-addr.arpa"
-      - "+.97.100.in-addr.arpa"
-      - "+.98.100.in-addr.arpa"
-      - "+.99.100.in-addr.arpa"
-      - "+.a.e.f.ip6.arpa"
-      - "+.b.e.f.ip6.arpa"
-      - "+.d.f.ip6.arpa"
-      - "+.example"
-      - "+.hiwifi.com"
-      - "+.home.arpa"
-      - "+.internal"
-      - "+.invalid"
-      - "+.kis.v2.scr.kaspersky-labs.com"
-      - "+.lan"
-      - "+.leike.cc"
-      - "+.local"
-      - "+.localdomain"
-      - "+.localhost"
-      - "+.localhost.ptlogin2.qq.com"
-      - "+.localhost.sec.qq.com"
-      - "+.my.router"
-      - "+.peiluyou.com"
-      - "+.phicomm.me"
-      - "+.plex.direct"
-      - "+.router.ctc"
-      - "+.tendawifi.com"
-      - "+.test"
-      - "+.tplinkwifi.net"
-      - "+.ts.net"
-      - "+.zte.home"
-      - "asusrouter.com"
-      - "instant.arubanetworks.com"
-      - "local.adguard.org"
-      - "localhost.weixin.qq.com"
-      - "localhost.work.weixin.qq.com"
-      - "miwifi.com"
-      - "oasisauth.h3c.com"
-      - "router.asus.com"
-      - "routerlogin.com"
-      - "setmeup.arubanetworks.com"
-      - "tplogin.cn"
-      - "www.asusrouter.com"
-      - "www.miwifi.com"
-      - "www.routerlogin.com"
-  geoip-private:
-    type: inline
-    behavior: ipcidr
-    payload:
-      - "0.0.0.0/8"
-      - "10.0.0.0/8"
-      - "100.64.0.0/10"
-      - "127.0.0.0/8"
-      - "169.254.0.0/16"
-      - "172.16.0.0/12"
-      - "192.0.0.0/24"
-      - "192.0.2.0/24"
-      - "192.31.196.0/24"
-      - "192.52.193.0/24"
-      - "192.88.99.0/24"
-      - "192.168.0.0/16"
-      - "198.18.0.0/15"
-      - "198.51.100.0/24"
-      - "203.0.113.0/24"
-      - "224.0.0.0/3"
-      - "::/127"
-      - "64:ff9b::/96"
-      - "64:ff9b:1::/48"
-      - "100::/64"
-      - "2001::/23"
-      - "2001:db8::/32"
-      - "2620:4f:8000::/48"
-      - "3fff::/20"
-      - "5f00::/16"
-      - "fc00::/7"
-      - "fe80::/10"
-      - "ff00::/8"
-  geosite-ru:
+  # Pin the upstream snapshots and their cache directories together.
+  ads-all:
     type: http
+    interval: 86400
+    proxy: VPN
     behavior: domain
     format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@7f884e9a477d37cc3b913c72d71ad0e29da674d7/geo/geosite/category-ru.mrs
-    path: ./rule-sets/7f884e9a477d/geosite-ru.mrs
-    interval: 0
-  geoip-ru:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/76807ccacb0c5fa7fbaabd3653bd1b1071c7dc08/geo/geosite/category-ads-all.mrs
+    path: ./rule-sets/76807ccacb0c/ads-all.mrs
+  ru-app-list:
     type: http
-    behavior: ipcidr
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@7f884e9a477d37cc3b913c72d71ad0e29da674d7/geo/geoip/ru.mrs
-    path: ./rule-sets/7f884e9a477d/geoip-ru.mrs
-    interval: 0
-  ru-apps:
-    type: http
+    interval: 86400
+    proxy: VPN
     behavior: classical
     format: yaml
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@176e83932a3072099c852a3f1f5ad7d27f92b10f/other/ru-app-list.yaml
-    path: ./rule-sets/176e83932a30/ru-apps.yaml
-    interval: 0
-  oisd_big:
+    url: https://raw.githubusercontent.com/legiz-ru/mihomo-rule-sets/824ee26a3a77c367e8058edcb6477ed215ed22de/other/ru-app-list.yaml
+    path: ./rule-sets/824ee26a3a77/ru-app-list.yaml
+  games-direct:
     type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@176e83932a3072099c852a3f1f5ad7d27f92b10f/oisd/big.mrs
-    path: ./rule-sets/176e83932a30/oisd_big.mrs
-    interval: 0
-  ads_all:
-    type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@7f884e9a477d37cc3b913c72d71ad0e29da674d7/geo/geosite/category-ads-all.mrs
-    path: ./rule-sets/7f884e9a477d/ads_all.mrs
-    interval: 0
-  torrent-trackers:
-    type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@176e83932a3072099c852a3f1f5ad7d27f92b10f/other/torrent-trackers.mrs
-    path: ./rule-sets/176e83932a30/torrent-trackers.mrs
-    interval: 0
-  torrent-clients:
-    type: http
+    interval: 86400
+    proxy: VPN
     behavior: classical
     format: yaml
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@176e83932a3072099c852a3f1f5ad7d27f92b10f/other/torrent-clients.yaml
-    path: ./rule-sets/176e83932a30/torrent-clients.yaml
-    interval: 0
-  ru-bundle:
-    type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@176e83932a3072099c852a3f1f5ad7d27f92b10f/ru-bundle/rule.mrs
-    path: ./rule-sets/176e83932a30/ru-bundle.mrs
-    interval: 0
+    url: https://raw.githubusercontent.com/legiz-ru/mihomo-rule-sets/824ee26a3a77c367e8058edcb6477ed215ed22de/other/games-direct.yaml
+    path: ./rule-sets/824ee26a3a77/games-direct.yaml
   category-ban-ru:
     type: http
+    interval: 86400
+    proxy: VPN
     behavior: domain
     format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@176e83932a3072099c852a3f1f5ad7d27f92b10f/other/category-ban-ru.mrs
-    path: ./rule-sets/176e83932a30/category-ban-ru.mrs
-    interval: 0
+    url: https://raw.githubusercontent.com/legiz-ru/mihomo-rule-sets/824ee26a3a77c367e8058edcb6477ed215ed22de/other/category-ban-ru.mrs
+    path: ./rule-sets/824ee26a3a77/category-ban-ru.mrs
   youtube:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.ads.youtube.com"
-      - "+.ggpht.cn"
-      - "+.ggpht.com"
-      - "+.googlevideo.com"
-      - "+.wide-youtube.l.google.com"
-      - "+.withyoutube.com"
-      - "+.youtu.be"
-      - "+.youtube"
-      - "+.youtube-nocookie.com"
-      - "+.youtube-ui.l.google.com"
-      - "+.youtube.ae"
-      - "+.youtube.al"
-      - "+.youtube.am"
-      - "+.youtube.at"
-      - "+.youtube.az"
-      - "+.youtube.ba"
-      - "+.youtube.be"
-      - "+.youtube.bg"
-      - "+.youtube.bh"
-      - "+.youtube.bo"
-      - "+.youtube.by"
-      - "+.youtube.ca"
-      - "+.youtube.cat"
-      - "+.youtube.ch"
-      - "+.youtube.cl"
-      - "+.youtube.co"
-      - "+.youtube.co.ae"
-      - "+.youtube.co.at"
-      - "+.youtube.co.cr"
-      - "+.youtube.co.hu"
-      - "+.youtube.co.id"
-      - "+.youtube.co.il"
-      - "+.youtube.co.in"
-      - "+.youtube.co.jp"
-      - "+.youtube.co.ke"
-      - "+.youtube.co.kr"
-      - "+.youtube.co.ma"
-      - "+.youtube.co.nz"
-      - "+.youtube.co.th"
-      - "+.youtube.co.tz"
-      - "+.youtube.co.ug"
-      - "+.youtube.co.uk"
-      - "+.youtube.co.ve"
-      - "+.youtube.co.za"
-      - "+.youtube.co.zw"
-      - "+.youtube.com"
-      - "+.youtube.com.ar"
-      - "+.youtube.com.au"
-      - "+.youtube.com.az"
-      - "+.youtube.com.bd"
-      - "+.youtube.com.bh"
-      - "+.youtube.com.bo"
-      - "+.youtube.com.br"
-      - "+.youtube.com.by"
-      - "+.youtube.com.co"
-      - "+.youtube.com.do"
-      - "+.youtube.com.ec"
-      - "+.youtube.com.ee"
-      - "+.youtube.com.eg"
-      - "+.youtube.com.es"
-      - "+.youtube.com.gh"
-      - "+.youtube.com.gr"
-      - "+.youtube.com.gt"
-      - "+.youtube.com.hk"
-      - "+.youtube.com.hn"
-      - "+.youtube.com.hr"
-      - "+.youtube.com.jm"
-      - "+.youtube.com.jo"
-      - "+.youtube.com.kw"
-      - "+.youtube.com.lb"
-      - "+.youtube.com.lv"
-      - "+.youtube.com.ly"
-      - "+.youtube.com.mk"
-      - "+.youtube.com.mt"
-      - "+.youtube.com.mx"
-      - "+.youtube.com.my"
-      - "+.youtube.com.ng"
-      - "+.youtube.com.ni"
-      - "+.youtube.com.om"
-      - "+.youtube.com.pa"
-      - "+.youtube.com.pe"
-      - "+.youtube.com.ph"
-      - "+.youtube.com.pk"
-      - "+.youtube.com.pt"
-      - "+.youtube.com.py"
-      - "+.youtube.com.qa"
-      - "+.youtube.com.ro"
-      - "+.youtube.com.sa"
-      - "+.youtube.com.sg"
-      - "+.youtube.com.sv"
-      - "+.youtube.com.tn"
-      - "+.youtube.com.tr"
-      - "+.youtube.com.tw"
-      - "+.youtube.com.ua"
-      - "+.youtube.com.uy"
-      - "+.youtube.com.ve"
-      - "+.youtube.cr"
-      - "+.youtube.cz"
-      - "+.youtube.de"
-      - "+.youtube.dk"
-      - "+.youtube.ee"
-      - "+.youtube.es"
-      - "+.youtube.fi"
-      - "+.youtube.fr"
-      - "+.youtube.ge"
-      - "+.youtube.googleapis.com"
-      - "+.youtube.gr"
-      - "+.youtube.gt"
-      - "+.youtube.hk"
-      - "+.youtube.hr"
-      - "+.youtube.hu"
-      - "+.youtube.ie"
-      - "+.youtube.in"
-      - "+.youtube.iq"
-      - "+.youtube.is"
-      - "+.youtube.it"
-      - "+.youtube.jo"
-      - "+.youtube.jp"
-      - "+.youtube.kr"
-      - "+.youtube.kz"
-      - "+.youtube.la"
-      - "+.youtube.lk"
-      - "+.youtube.lt"
-      - "+.youtube.lu"
-      - "+.youtube.lv"
-      - "+.youtube.ly"
-      - "+.youtube.ma"
-      - "+.youtube.md"
-      - "+.youtube.me"
-      - "+.youtube.mk"
-      - "+.youtube.mn"
-      - "+.youtube.mx"
-      - "+.youtube.my"
-      - "+.youtube.ng"
-      - "+.youtube.ni"
-      - "+.youtube.nl"
-      - "+.youtube.no"
-      - "+.youtube.pa"
-      - "+.youtube.pe"
-      - "+.youtube.ph"
-      - "+.youtube.pk"
-      - "+.youtube.pl"
-      - "+.youtube.pr"
-      - "+.youtube.pt"
-      - "+.youtube.qa"
-      - "+.youtube.ro"
-      - "+.youtube.rs"
-      - "+.youtube.ru"
-      - "+.youtube.sa"
-      - "+.youtube.se"
-      - "+.youtube.sg"
-      - "+.youtube.si"
-      - "+.youtube.sk"
-      - "+.youtube.sn"
-      - "+.youtube.soy"
-      - "+.youtube.sv"
-      - "+.youtube.tn"
-      - "+.youtube.tv"
-      - "+.youtube.ua"
-      - "+.youtube.ug"
-      - "+.youtube.uy"
-      - "+.youtube.vn"
-      - "+.youtubeeducation.com"
-      - "+.youtubeembeddedplayer.googleapis.com"
-      - "+.youtubefanfest.com"
-      - "+.youtubegaming.com"
-      - "+.youtubego.co.id"
-      - "+.youtubego.co.in"
-      - "+.youtubego.com"
-      - "+.youtubego.com.br"
-      - "+.youtubego.id"
-      - "+.youtubego.in"
-      - "+.youtubei.googleapis.com"
-      - "+.youtubekids.com"
-      - "+.youtubemobilesupport.com"
-      - "+.yt.be"
-      - "+.ytimg.com"
-      - "yt3.googleusercontent.com"
-  geosite-ru-davoyan:
     type: http
+    interval: 86400
+    proxy: VPN
     behavior: domain
     format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/Davoyan/mihomo-rule-sets@1ca06fd53c151e9a013569a7d2be7049fe382b35/rules/category-ru.mrs
-    path: ./rule-sets/1ca06fd53c15/geosite-ru-davoyan.mrs
-    interval: 0
-  refilter_domains:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/76807ccacb0c5fa7fbaabd3653bd1b1071c7dc08/geo/geosite/youtube.mrs
+    path: ./rule-sets/76807ccacb0c/youtube.mrs
+  torrent-trackers:
     type: http
+    interval: 86400
+    proxy: VPN
     behavior: domain
     format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@176e83932a3072099c852a3f1f5ad7d27f92b10f/re-filter/domain-rule.mrs
-    path: ./rule-sets/176e83932a30/refilter-domains.mrs
-    interval: 0
-  refilter_ipsum:
+    url: https://raw.githubusercontent.com/legiz-ru/mihomo-rule-sets/824ee26a3a77c367e8058edcb6477ed215ed22de/other/torrent-trackers.mrs
+    path: ./rule-sets/824ee26a3a77/torrent-trackers.mrs
+  torrent-clients:
     type: http
-    behavior: ipcidr
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/legiz-ru/mihomo-rule-sets@176e83932a3072099c852a3f1f5ad7d27f92b10f/re-filter/ip-rule.mrs
-    path: ./rule-sets/176e83932a30/refilter-ips.mrs
-    interval: 0
-  telegram-domains:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.cdn-telegram.org"
-      - "+.comments.app"
-      - "+.contest.com"
-      - "+.fragment.com"
-      - "+.graph.org"
-      - "+.quiz.directory"
-      - "+.t.me"
-      - "+.tdesktop.com"
-      - "+.telega.one"
-      - "+.telegra.ph"
-      - "+.telegram-cdn.org"
-      - "+.telegram.dog"
-      - "+.telegram.me"
-      - "+.telegram.org"
-      - "+.telegram.space"
-      - "+.telesco.pe"
-      - "+.tg.dev"
-      - "+.ton.org"
-      - "+.toncenter.com"
-      - "+.tx.me"
-      - "+.usercontent.dev"
-  telegram-ips:
-    type: inline
-    behavior: ipcidr
-    payload:
-      - "91.105.192.0/23"
-      - "91.108.4.0/22"
-      - "91.108.8.0/21"
-      - "91.108.16.0/21"
-      - "91.108.56.0/22"
-      - "95.161.64.0/20"
-      - "149.154.160.0/20"
-      - "185.76.151.0/24"
-      - "2001:67c:4e8::/48"
-      - "2001:b28:f23c::/47"
-      - "2001:b28:f23f::/48"
-      - "2a0a:f280::/32"
-  itdog-discord-domains:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.dis.gd"
-      - "+.discord-activities.com"
-      - "+.discord-attachments-uploads-prd.storage.googleapis.com"
-      - "+.discord.co"
-      - "+.discord.com"
-      - "+.discord.design"
-      - "+.discord.dev"
-      - "+.discord.gg"
-      - "+.discord.gift"
-      - "+.discord.gifts"
-      - "+.discord.media"
-      - "+.discord.new"
-      - "+.discord.store"
-      - "+.discord.tools"
-      - "+.discordactivities.com"
-      - "+.discordapp.com"
-      - "+.discordapp.net"
-      - "+.discordcdn.com"
-      - "+.discordmerch.com"
-      - "+.discordpartygames.com"
-      - "+.discordsays.com"
-  itdog-cloudflare-domains:
-    type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://github.com/itdoginfo/allow-domains/releases/download/2026-12-15_05-31/cloudflare_domain.mrs
-    path: ./rule-sets/2026-12-15_05-31/itdog-cloudflare-domains.mrs
-    interval: 0
-  discord-voiceips:
-    type: inline
-    behavior: ipcidr
-    payload:
-      - "35.213.129.2/32"
-      - "35.213.130.27/32"
-      - "35.213.130.216/31"
-      - "35.213.131.78/32"
-      - "35.213.133.191/32"
-      - "35.213.135.56/32"
-      - "35.213.136.41/32"
-      - "35.213.136.207/32"
-      - "35.213.139.79/32"
-      - "35.213.142.228/32"
-      - "35.213.142.249/32"
-      - "35.213.143.38/32"
-      - "35.213.145.124/32"
-      - "35.213.145.149/32"
-      - "35.213.146.200/32"
-      - "35.213.149.32/32"
-      - "35.213.149.99/32"
-      - "35.213.149.115/32"
-      - "35.213.150.41/32"
-      - "35.213.150.163/32"
-      - "35.213.152.13/32"
-      - "35.213.153.185/32"
-      - "35.213.160.90/32"
-      - "35.213.162.61/32"
-      - "35.213.163.235/32"
-      - "35.213.164.163/32"
-      - "35.213.165.33/32"
-      - "35.213.165.102/32"
-      - "35.213.167.165/32"
-      - "35.213.168.191/32"
-      - "35.213.169.179/32"
-      - "35.213.170.10/32"
-      - "35.213.172.159/32"
-      - "35.213.173.1/32"
-      - "35.213.176.117/32"
-      - "35.213.177.116/32"
-      - "35.213.177.119/32"
-      - "35.213.181.44/32"
-      - "35.213.181.71/32"
-      - "35.213.182.222/32"
-      - "35.213.183.188/32"
-      - "35.213.185.36/32"
-      - "35.213.188.188/32"
-      # Individual voice endpoints from the supplied routing profile.
-      - "104.29.136.168/32"
-      - "104.29.136.171/32"
-      - "104.29.136.182/32"
-      - "104.29.136.183/32"
-      - "104.29.136.184/32"
-      - "104.29.136.186/32"
-      - "104.29.136.188/32"
-      - "104.29.136.190/32"
-      - "104.29.136.192/32"
-      - "104.29.136.194/32"
-      - "104.29.136.198/32"
-      - "104.29.136.201/32"
-      - "104.29.136.205/32"
-      - "104.29.136.208/32"
-      - "104.29.136.213/32"
-      - "104.29.136.225/32"
-      - "104.29.140.9/32"
-      - "104.29.140.49/32"
-      - "104.29.146.64/32"
-      - "104.29.146.169/32"
-      - "104.29.147.186/32"
-      - "104.29.147.213/32"
-      - "104.29.147.225/32"
-      - "104.29.148.52/32"
-      - "104.29.148.53/32"
-      - "104.29.148.57/32"
-      - "104.29.148.59/32"
-      - "104.29.148.60/32"
-      - "104.29.148.62/32"
-      - "104.29.148.64/32"
-      - "104.29.148.69/32"
-      - "104.29.148.71/32"
-      - "104.29.148.73/32"
-      - "104.29.148.77/32"
-      - "104.29.148.82/32"
-      - "104.29.148.83/32"
-      - "104.29.148.85/32"
-      - "104.29.148.87/32"
-      - "104.29.148.88/32"
-      - "104.29.148.93/32"
-      - "104.29.148.94/32"
-      - "104.29.148.96/32"
-      - "104.29.148.99/32"
-      - "104.29.148.100/32"
-      - "104.29.148.101/32"
-      - "104.29.148.102/32"
-      - "104.29.148.103/32"
-      - "104.29.148.107/32"
-      - "104.29.148.108/32"
-      - "104.29.148.109/32"
-      - "104.29.148.111/32"
-      - "104.29.148.113/32"
-      - "104.29.148.114/32"
-      - "104.29.148.115/32"
-      - "104.29.149.7/32"
-      - "104.29.149.14/32"
-      - "104.29.149.18/32"
-      - "104.29.149.19/32"
-      - "104.29.149.23/32"
-      - "104.29.149.26/32"
-      - "104.29.149.28/32"
-      - "104.29.149.29/32"
-      - "104.29.149.30/32"
-      - "104.29.149.33/32"
-      - "104.29.149.37/32"
-      - "104.29.149.41/32"
-      - "104.29.149.44/32"
-      - "104.29.149.46/32"
-      - "104.29.149.49/32"
-      - "104.29.149.52/32"
-      - "104.29.149.57/32"
-      - "104.29.149.58/32"
-      - "104.29.149.59/32"
-      - "104.29.149.60/32"
-      - "104.29.149.64/32"
-      - "104.29.149.65/32"
-      - "104.29.149.67/32"
-      - "104.29.150.134/32"
-      - "104.29.154.15/32"
-      - "104.29.154.99/32"
-      - "104.29.155.175/32"
-      - "104.29.155.177/32"
-      - "104.29.155.178/32"
-      - "104.29.155.179/32"
-      - "104.29.155.181/32"
-      - "104.29.155.182/32"
-      - "104.29.155.187/32"
-      - "104.29.155.193/32"
-      - "104.29.155.195/32"
-      - "104.29.155.196/32"
-      - "104.29.155.198/32"
-      - "104.29.155.201/32"
-      - "104.29.155.204/32"
-      - "104.29.155.205/32"
-      - "104.29.155.206/32"
-      - "104.29.155.207/32"
-      - "104.29.155.208/32"
-      - "104.29.155.215/32"
-      - "104.29.157.175/32"
-      - "104.29.159.31/32"
-      - "104.29.159.35/32"
-      - "104.29.159.49/32"
-      - "104.29.159.50/32"
-      - "104.29.159.51/32"
-      - "104.29.159.113/32"
-      - "104.29.159.116/32"
-      - "104.29.159.121/32"
-      - "104.29.159.123/32"
-      - "104.29.159.128/32"
-      - "104.29.159.131/32"
-      - "104.29.159.132/32"
-      - "104.29.159.134/32"
-      - "104.29.159.135/32"
-      - "104.29.159.136/32"
-      - "104.29.159.137/32"
-      - "104.29.159.141/32"
-      - "104.29.159.145/32"
-      - "104.29.159.147/32"
-      - "104.29.159.151/32"
-      - "104.29.159.153/32"
-      - "104.29.159.154/32"
-  twitch-domains:
-    type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@7f884e9a477d37cc3b913c72d71ad0e29da674d7/geo/geosite/twitch.mrs
-    path: ./rule-sets/7f884e9a477d/twitch-domains.mrs
-    interval: 0
-  tiktok-domains:
-    type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@7f884e9a477d37cc3b913c72d71ad0e29da674d7/geo/geosite/tiktok.mrs
-    path: ./rule-sets/7f884e9a477d/tiktok-domains.mrs
-    interval: 0
-  ai:
-    type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@7f884e9a477d37cc3b913c72d71ad0e29da674d7/geo/geosite/category-ai-!cn.mrs
-    path: ./rule-sets/7f884e9a477d/ai.mrs
-    interval: 0
-  cloudflare-ips:
-    type: http
-    behavior: ipcidr
-    format: mrs
-    proxy: DIRECT
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@7f884e9a477d37cc3b913c72d71ad0e29da674d7/geo/geoip/cloudflare.mrs
-    path: ./rule-sets/7f884e9a477d/cloudflare-ips.mrs
-    interval: 0
-  hetzner-domains:
-    type: http
-    behavior: domain
-    format: mrs
-    proxy: DIRECT
-    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/7f884e9a477d37cc3b913c72d71ad0e29da674d7/geo/geosite/hetzner.mrs
-    path: ./rule-sets/7f884e9a477d/hetzner-domains.mrs
-    interval: 0
-  hetzner-ipcidr:
-    type: http
-    behavior: ipcidr
-    format: mrs
-    proxy: DIRECT
-    url: https://github.com/zxc-rv/zkeenip-rulesets/releases/download/lists-20261213-115012-144dbc4/hetzner@ipcidr.mrs
-    path: ./rule-sets/lists-20261213-115012-144dbc4/hetzner-ipcidr.mrs
-    interval: 0
-  ip-check:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.2ip.ru"
-      - "ipwho.is"
-      - "+.ipify.org"
-      - "api.myip.com"
-      - "ipapi.co"
-      - "ident.me"
-      - "ip-api.com"
-      - "ipinfo.io"
-      - "api.ip.sb"
-      - "+.2ip.io"
-      - "flclashx.app"
-  push-direct:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.push.apple.com"
-      - "fcm.googleapis.com"
-      - "fcm-xmpp.googleapis.com"
-      - "+.mtalk.google.com"
-  force-vpn-domains:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.eden.moe"
-      - "+.xernel.cc"
-      - "+.gitverse.ru"
-      - "+.animego.org"
-      - "+.animego.ru"
-      - "+.wakatime.com"
-      - "+.gcore.com"
-      - "+.plisio.net"
-      - "+.btcpayserver.org"
-      - "+.slack.com"
-      - "+.slack-edge.com"
-      - "+.slack-msgs.com"
-      - "+.petuh.me"
-      - "cdn.openaimerge.com"
-      - "ct.sendgrid.net"
-      - "humb.apple.com"
-      - "challenges.cloudflare.com"
-      - "js.stripe.com"
-      - "o207216.ingest.sentry.io"
-      - "o33249.ingest.sentry.io"
-      - "rum.browser-intake-datadoghq.com"
-      - "openai.com.cdn.cloudflare.net"
-      - "openaiapi-site.azureedge.net"
-      - "openaiassets.blob.core.windows.net"
-      - "openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net"
-      - "openaicom.imgix.net"
-      - "openaicomproductionae4b.blob.core.windows.net"
-      - "production-openaicom-storage.azureedge.net"
-      - "+.intercom.io"
-      - "+.intercomcdn.com"
-      - "cdn.workos.com"
-      - "setup.workos.com"
-      - "forwarder.workos.com"
-      - "frontend-apps-multi-region.workos.com"
-      - "images.workoscdn.com"
-      - "workos.imgix.net"
-      - "+.openai.com"
-      - "+.chatgpt.com"
-      - "+.oaistatic.com"
-      - "+.oaistatsig.com"
-      - "+.oaiusercontent.com"
-      - "+.chat.com"
-      - "+.chatgpt.site"
-      - "+.crixet.com"
-      - "+.sora.com"
-      - "+.byspotify.com"
-      - "+.lifeatspotify.com"
-      - "+.pscdn.co"
-      - "+.scdn.co"
-      - "+.spoti.fi"
-      - "+.spotify-everywhere.com"
-      - "+.spotify.com"
-      - "+.spotify.design"
-      - "+.spotify.link"
-      - "+.spotifycdn.com"
-      - "+.spotifycdn.net"
-      - "+.spotifycharts.com"
-      - "+.spotifycodes.com"
-      - "+.spotifyforbrands.com"
-      - "+.spotifyforvendors.com"
-      - "+.spotifyjobs.com"
-      - "+.tospotify.com"
-      - "audio-ak-spotify-com.akamaized.net"
-      - "audio4-ak-spotify-com.akamaized.net"
-      - "cdn-spotify-experiments.conductrics.com"
-      - "heads-ak-spotify-com.akamaized.net"
-      - "heads4-ak-spotify-com.akamaized.net"
-      - "spotify.com.edgesuite.net"
-      - "spotify.map.fastly.net"
-      - "spotify.map.fastlylb.net"
-  games-direct:
-    type: inline
+    interval: 86400
+    proxy: VPN
     behavior: classical
-    payload:
-      - "PROCESS-NAME,Among Us.exe"
-      - "PROCESS-NAME,r5apex_dx12.exe"
-      - "PROCESS-NAME,Content Warning.exe"
-      - "PROCESS-NAME,cs2.exe"
-      - "PROCESS-NAME,eurotrucks2.exe"
-      - "PROCESS-NAME,amtrucks.exe"
-      - "PROCESS-NAME,PartyAnimals.exe"
-      - "PROCESS-NAME,PEAK.exe"
-      - "PROCESS-NAME,ExecPubg.exe"
-      - "PROCESS-NAME,Minecraft.exe"
-      - "PROCESS-NAME,FragPunk.exe"
-      - "PROCESS-NAME,dota2.exe"
-      - "PROCESS-NAME,deadlock.exe"
-      - "PROCESS-NAME,altv.exe"
-      - "PROCESS-NAME,FiveM.exe"
-      - "PROCESS-NAME,tf.exe"
-      - "PROCESS-NAME,tf_win64.exe"
-      - "PROCESS-NAME,hl2.exe"
-      - "PROCESS-NAME,RainbowSix.exe"
-      - "PROCESS-NAME,osu!.exe"
-      - "PROCESS-NAME,Quaver.exe"
-      - "PROCESS-NAME,VALORANT-Win64-Shipping.exe"
-      - "PROCESS-NAME,EscapeFromTarkov.exe"
-      - "PROCESS-NAME,EscapeFromTarkovArena.exe"
-      - "PROCESS-NAME,HuntGame.exe"
-      - "PROCESS-NAME,start_protected_game.exe"
-      - "PROCESS-NAME,BattleBitEAC.exe"
-      - "PROCESS-NAME,EasyAntiCheat.exe"
-      - "PROCESS-NAME,TslGame_BE.exe"
-      - "PROCESS-NAME,TslGame_ZK.exe"
-      - "PROCESS-NAME,vgc.exe"
-      - "PROCESS-NAME,vgm.exe"
-      - "PROCESS-NAME,EscapeFromTarkovArena_BE.exe"
-      - "PROCESS-NAME,EscapeFromTarkov_BE.exe"
-      - "PROCESS-NAME,EasyAntiCheat_EOS.exe"
-      - "PROCESS-NAME,faceitservice.exe"
-      - "PROCESS-NAME,faceitclient.exe"
-      - "PROCESS-NAME,SGuard64.exe"
-      - "PROCESS-NAME,SGuardSvc64.exe"
-      - "PROCESS-NAME,SGuardUpdate64.exe"
-      - "PROCESS-NAME,ACE-Service64.exe"
-      - "PROCESS-NAME,helldivers2.exe"
-      - "PROCESS-NAME,Discovery.exe"
-      - "PROCESS-NAME,Discovery-d.exe"
-      - "PROCESS-NAME,UAGame.exe"
-      - "PROCESS-NAME,Marvel-Win64-Shipping.exe"
-      - "PROCESS-NAME,Overwatch.exe"
-      - "PROCESS-NAME,Phasmophobia.exe"
-      - "PROCESS-NAME,GenshinImpact.exe"
-      - "PROCESS-NAME,ZenlessZoneZero.exe"
-      - "PROCESS-NAME,StarRail.exe"
-      - "PROCESS-NAME,BH3.exe"
-      - "PROCESS-NAME,UmamusumePrettyDerby.exe"
-      - "PROCESS-NAME,Wuthering Waves.exe"
-      - "DOMAIN-SUFFIX,faceit.com"
-      - "DOMAIN-SUFFIX,faceit-cdn.net"
-      - "DOMAIN-SUFFIX,cybershoke.net"
-      - "PROCESS-NAME,MIMESIS.exe"
-      - "PROCESS-NAME,project8.exe"
-      - "DOMAIN-SUFFIX,escapefromtarkov.com"
-      - "DOMAIN-SUFFIX,battlestategames.com"
-      - "PROCESS-NAME,FortniteClient-Win64-Shipping.exe"
-      - "PROCESS-NAME,League of Legends.exe"
-      - "PROCESS-NAME,Endfield.exe"
-      - "PROCESS-NAME,Minecraft.Windows.exe"
-  game-launchers-direct:
-    type: inline
+    format: yaml
+    url: https://raw.githubusercontent.com/legiz-ru/mihomo-rule-sets/824ee26a3a77c367e8058edcb6477ed215ed22de/other/torrent-clients.yaml
+    path: ./rule-sets/824ee26a3a77/torrent-clients.yaml
+  geosite-ru:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/Davoyan/mihomo-rule-sets/c753f6db918f860a28265d3f16fd48015f7a4fe9/rules/category-ru.mrs
+    path: ./rule-sets/c753f6db918f/geosite-ru.mrs
+  geoip-ru:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: ipcidr
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/76807ccacb0c5fa7fbaabd3653bd1b1071c7dc08/geo/geoip/ru.mrs
+    path: ./rule-sets/76807ccacb0c/geoip-ru.mrs
+  geosite-private:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/76807ccacb0c5fa7fbaabd3653bd1b1071c7dc08/geo/geosite/private.mrs
+    path: ./rule-sets/76807ccacb0c/geosite-private.mrs
+  geoip-private:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: ipcidr
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/76807ccacb0c5fa7fbaabd3653bd1b1071c7dc08/geo/geoip/private.mrs
+    path: ./rule-sets/76807ccacb0c/geoip-private.mrs
+  wld:
+    type: http
+    interval: 86400
+    proxy: VPN
     behavior: classical
-    payload:
-      - "PROCESS-NAME,ApexLauncher.exe"
-      - "PROCESS-NAME,BsgLauncher.exe"
-      - "PROCESS-NAME,MarvelRivals_Launcher.exe"
-      - "PROCESS-NAME,Battle.net.exe"
-      - "PROCESS-NAME,BlizzardBrowser.exe"
-      - "PROCESS-NAME,ZFGameBrowser.exe"
-      - "PROCESS-NAME,HYUpdater.exe"
-      - "PROCESS-NAME,HYPHelper.exe"
-      - "PROCESS-NAME,HYP.exe"
-      - "PROCESS-NAME,KRWebView.exe"
-      - "PROCESS-NAME,KRSDKExternal.exe"
-      - "PROCESS-NAME,altv-webengine.exe"
-      - "PROCESS-NAME,steam.exe"
-      - "PROCESS-NAME,steamwebhelper.exe"
-      - "PROCESS-NAME,EpicGamesLauncher.exe"
-      - "PROCESS-NAME,EpicWebHelper.exe"
-      - "PROCESS-NAME,RiotClientServices.exe"
-      - "PROCESS-NAME,LeagueClient.exe"
-      - "PROCESS-NAME,EADesktop.exe"
-      - "PROCESS-NAME,EALauncher.exe"
-      - "PROCESS-NAME,EABackgroundService.exe"
-      - "PROCESS-NAME,MinecraftLauncher.exe"
-      - "PROCESS-NAME,GalaxyClient.exe"
-      - "PROCESS-NAME,GalaxyClientService.exe"
-      - "PROCESS-NAME,GalaxyUpdater.exe"
-      - "PROCESS-NAME,UbisoftConnect.exe"
-      - "PROCESS-NAME,SilverPalaceLauncherGlobal.exe"
-  launcher-services-direct:
-    type: inline
-    behavior: classical
-    payload:
-      - "AND,((OR,((PROCESS-NAME,EpicGamesLauncher.exe),(PROCESS-NAME,EpicWebHelper.exe))),(OR,((DOMAIN,launcher-public-service-prod06.ol.epicgames.com),(DOMAIN,account-public-service-prod03.ol.epicgames.com),(DOMAIN,download.epicgames.com),(DOMAIN,cdn1.unrealengine.com))))"
-      - "AND,((OR,((PROCESS-NAME,Battle.net.exe),(PROCESS-NAME,BlizzardBrowser.exe))),(OR,((DOMAIN-SUFFIX,battle.net),(DOMAIN-SUFFIX,blzstatic.com))))"
-      - "AND,((OR,((PROCESS-NAME,steam.exe),(PROCESS-NAME,steamwebhelper.exe))),(OR,((DOMAIN-SUFFIX,steamcontent.com),(DOMAIN-SUFFIX,steamstatic.com),(DOMAIN-SUFFIX,steampowered.com))))"
-  tiktok-cdn:
-    type: inline
+    format: yaml
+    url: https://raw.githubusercontent.com/q0wqex/for-remnawave/980c2152ecb379078c5f061eaffd582350c13935/mihomo-rule-set/wld.yaml
+    path: ./rule-sets/980c2152ecb3/wld.yaml
+  telegram_domains:
+    type: http
+    interval: 86400
+    proxy: VPN
     behavior: domain
-    payload:
-      - "+.byteoversea.com"
-      - "+.byteoversea.net"
-      - "+.ibytedtos.com"
-      - "+.ibyteimg.com"
-      - "open.tiktokapis.com"
-
-  important-direct:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.sberbank.ru"
-      - "+.sber.ru"
-      - "+.gosuslugi.ru"
-      - "+.tbank.ru"
-      - "+.tinkoff.ru"
-      - "+.vtb.ru"
-      - "+.alfabank.ru"
-      - "+.sber.pro"
-      - "+.tbank-online.com"
-  regional-direct:
-    type: inline
-    behavior: domain
-    payload:
-      - "+.ru"
-      - "+.su"
-      - "+.xn--p1ai"
-      - "+.xn--80adxhks"
-      - "+.xn--p1acf"
-      - "+.xn--d1acj3b"
-      - "+.xn--80asehdb"
-      - "+.xn--80aswg"
-      - "+.xn--c1avg"
-      - "+.moscow"
-      - "+.tatar"
-      - "+.yandex"
-      - "+.2gis.com"
-      - "+.avito.st"
-      - "+.boosty.to"
-      - "+.chizhik.club"
-      - "+.ddos-guard.net"
-      - "+.dzen.com"
-      - "+.emias.info"
-      - "+.lenta.com"
-      - "+.mradx.net"
-      - "+.my.com"
-      - "+.my.games"
-      - "+.mycdn.me"
-      - "+.ok.me"
-      - "+.okko.tv"
-      - "+.oklive.app"
-      - "+.ozon.com"
-      - "+.ozonusercontent.com"
-      - "+.qiwi.com"
-      - "+.qrator.net"
-      - "+.ruvds.com"
-      - "+.tamtam.chat"
-      - "+.timeweb.cloud"
-      - "+.timeweb.com"
-      - "+.userapi.com"
-      - "+.vk-cdn.net"
-      - "+.vk-portal.net"
-      - "+.vk.cc"
-      - "+.vk.cloud"
-      - "+.vk.com"
-      - "+.vk.company"
-      - "+.vk.link"
-      - "+.vk.me"
-      - "+.vk.team"
-      - "+.vkuser.net"
-      - "+.wbstatic.net"
-      - "+.whoosh.bike"
-      - "+.ya.cc"
-      - "+.by"
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/76807ccacb0c5fa7fbaabd3653bd1b1071c7dc08/geo/geosite/telegram.mrs
+    path: ./rule-sets/76807ccacb0c/telegram_domains.mrs
+  telegram_ips:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: ipcidr
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/76807ccacb0c5fa7fbaabd3653bd1b1071c7dc08/geo/geoip/telegram.mrs
+    path: ./rule-sets/76807ccacb0c/telegram_ips.mrs
 
 rules:
-  - "DOMAIN-SUFFIX,lan,DIRECT"
-  - "DOMAIN-SUFFIX,local,DIRECT"
-  - "DOMAIN-SUFFIX,localdomain,DIRECT"
-  - "DOMAIN-SUFFIX,home.arpa,DIRECT"
-  - "DOMAIN-SUFFIX,localhost,DIRECT"
-  - "RULE-SET,geoip-private,DIRECT,no-resolve"
-  - "RULE-SET,geosite-private,DIRECT"
-  # SocialLib uses the selected VPN even inside a messenger's web view.
-  - "RULE-SET,sociallib-domains,VPN"
-  - "AND,((NETWORK,udp),(RULE-SET,sociallib-domains)),REJECT"
-
-  - "RULE-SET,push-direct,DIRECT"
-  - "AND,((NETWORK,tcp),(DST-PORT,5223),(IP-CIDR,17.0.0.0/8,no-resolve)),DIRECT"
-  - "RULE-SET,important-direct,DIRECT"
-  - "PROCESS-NAME-REGEX,(?i)^(tailscale|tailscaled|wireguard|anydesk|rustdesk)([.]exe)?$,DIRECT"
-
-  # Keep voice and messaging ahead of game processes and shared CDN ranges.
-  # A following UDP reject is the guard when a selected node lacks UDP support.
-  - "PROCESS-NAME-REGEX,(?i)^(discord(ptb|canary|development)?|vesktop)([.]exe)?$,Discord"
-  - "AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^(discord(ptb|canary|development)?|vesktop)([.]exe)?$)),REJECT"
-  - "RULE-SET,itdog-discord-domains,Discord"
-  - "AND,((NETWORK,udp),(RULE-SET,itdog-discord-domains)),REJECT"
-  - "AND,((NETWORK,udp),(DST-PORT,19294-19344),(RULE-SET,discord-voiceips,no-resolve)),Discord"
-  - "AND,((NETWORK,udp),(DST-PORT,19294-19344),(RULE-SET,discord-voiceips,no-resolve)),REJECT"
-  - "AND,((NETWORK,udp),(DST-PORT,50000-65535),(RULE-SET,discord-voiceips,no-resolve)),Discord"
-  - "AND,((NETWORK,udp),(DST-PORT,50000-65535),(RULE-SET,discord-voiceips,no-resolve)),REJECT"
-
-  - "PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$,VPN"
-  - "AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^(telegram|ayugram|ayugram-desktop)([.]exe)?$)),REJECT"
-  - "RULE-SET,telegram-domains,VPN"
-  - "AND,((NETWORK,udp),(RULE-SET,telegram-domains)),REJECT"
-  - "RULE-SET,telegram-ips,VPN,no-resolve"
-  - "AND,((NETWORK,udp),(RULE-SET,telegram-ips,no-resolve)),REJECT"
-
-  - "RULE-SET,force-vpn-domains,VPN"
-  - "AND,((NETWORK,udp),(RULE-SET,force-vpn-domains)),REJECT"
-
-  - "RULE-SET,ads_all,REJECT"
-  - "RULE-SET,oisd_big,REJECT"
-
-  - "PROCESS-NAME-REGEX,(?i)^(qbittorrent|utorrent|bittorrent|transmission(-qt|-gtk|-daemon)?|deluge(d)?)([.]exe)?$,DIRECT"
-  - "RULE-SET,torrent-clients,DIRECT"
-
-  - "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,youtube)),REJECT"
-  - "RULE-SET,youtube,YouTube"
-  - "AND,((NETWORK,udp),(RULE-SET,youtube)),REJECT"
-
-  - "DOMAIN-SUFFIX,playlist.ttvnw.net,DIRECT"
-
-  - "RULE-SET,ai,VPN"
-  - "RULE-SET,tiktok-domains,VPN"
-  - "RULE-SET,twitch-domains,VPN"
-  - "RULE-SET,ip-check,VPN"
-  - "RULE-SET,tiktok-cdn,VPN"
-  - "AND,((NETWORK,udp),(OR,((RULE-SET,ai),(RULE-SET,tiktok-domains),(RULE-SET,twitch-domains),(RULE-SET,ip-check),(RULE-SET,tiktok-cdn)))),REJECT"
-
-  - "RULE-SET,torrent-trackers,DIRECT"
-
-  # Only known game processes and specific launcher services override blocklists.
-  - "RULE-SET,games-direct,DIRECT"
-  - "RULE-SET,launcher-services-direct,DIRECT"
-
-  - "RULE-SET,ru-bundle,VPN"
-  - "RULE-SET,refilter_domains,VPN"
-  - "RULE-SET,category-ban-ru,VPN"
-  - "AND,((NETWORK,udp),(OR,((RULE-SET,ru-bundle),(RULE-SET,refilter_domains),(RULE-SET,category-ban-ru)))),REJECT"
-
-  - "RULE-SET,ru-apps,DIRECT"
-  - "RULE-SET,regional-direct,DIRECT"
-  - "RULE-SET,geosite-ru,DIRECT"
-  - "RULE-SET,geosite-ru-davoyan,DIRECT"
-
-  - "IP-CIDR,185.103.100.240/32,DIRECT,no-resolve"
-  - "IP-CIDR,57.131.202.247/32,DIRECT,no-resolve"
-  - "IP-CIDR,168.235.125.182/32,DIRECT,no-resolve"
-  - "IP-CIDR,168.235.73.216/32,DIRECT,no-resolve"
-  - "IP-CIDR,107.191.102.107/32,DIRECT,no-resolve"
-  - "IP-CIDR,107.161.24.117/32,DIRECT,no-resolve"
-  - "IP-CIDR,168.235.65.179/32,DIRECT,no-resolve"
-
-  # Other launcher traffic can bypass generic hosting ranges, after service rules.
-  - "RULE-SET,game-launchers-direct,DIRECT"
-
-  - "RULE-SET,refilter_ipsum,VPN,no-resolve"
-  - "RULE-SET,itdog-cloudflare-domains,VPN"
-  - "RULE-SET,hetzner-domains,VPN"
-  - "RULE-SET,cloudflare-ips,VPN,no-resolve"
-  - "RULE-SET,hetzner-ipcidr,VPN,no-resolve"
-  - "IP-CIDR,64.239.123.129/32,VPN,no-resolve"
-  - "IP-CIDR,64.239.109.129/32,VPN,no-resolve"
-  - "IP-CIDR,150.171.110.121/32,VPN,no-resolve"
-  - "IP-CIDR,3.248.123.157/32,VPN,no-resolve"
-  - "IP-CIDR,76.76.21.241/32,VPN,no-resolve"
-  - "IP-CIDR,20.118.112.99/32,VPN,no-resolve"
-  - "AND,((NETWORK,udp),(OR,((RULE-SET,refilter_ipsum,no-resolve),(RULE-SET,itdog-cloudflare-domains),(RULE-SET,hetzner-domains),(RULE-SET,cloudflare-ips,no-resolve),(RULE-SET,hetzner-ipcidr,no-resolve),(IP-CIDR,64.239.123.129/32,no-resolve),(IP-CIDR,64.239.109.129/32,no-resolve),(IP-CIDR,150.171.110.121/32,no-resolve),(IP-CIDR,3.248.123.157/32,no-resolve),(IP-CIDR,76.76.21.241/32,no-resolve),(IP-CIDR,20.118.112.99/32,no-resolve)))),REJECT"
-
-  - "RULE-SET,geoip-ru,DIRECT,no-resolve"
-  - "MATCH,DIRECT"
+  # UDP/443 is blocked globally, including for otherwise direct destinations.
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+  - RULE-SET,ads-all,REJECT
+  - OR,((RULE-SET,torrent-clients),(RULE-SET,torrent-trackers)),DIRECT
+  - IP-CIDR,17.0.0.0/8,DIRECT,no-resolve
+  - OR,((DST-PORT,5223),(DOMAIN-SUFFIX,push.apple.com)),DIRECT
+  - OR,((DST-PORT,5228-5230),(DOMAIN-KEYWORD,mtalk),(DOMAIN-SUFFIX,fcm.googleapis.com),(DOMAIN-SUFFIX,fcm-xmpp.googleapis.com)),DIRECT
+  - RULE-SET,geosite-private,DIRECT
+  - RULE-SET,geoip-private,DIRECT,no-resolve
+  # The upstream wld includes ipify.org. Keep IP checks on the tunnel.
+  - DOMAIN-SUFFIX,ipify.org,VPN
+  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,ipify.org)),REJECT
+  - RULE-SET,wld,DIRECT
+  - RULE-SET,category-ban-ru,VPN
+  - AND,((NETWORK,UDP),(RULE-SET,category-ban-ru)),REJECT
+  - RULE-SET,youtube,YouTube
+  - AND,((NETWORK,UDP),(RULE-SET,youtube)),REJECT
+  - OR,((RULE-SET,telegram_domains),(RULE-SET,telegram_ips,no-resolve)),Telegram
+  - AND,((NETWORK,UDP),(OR,((RULE-SET,telegram_domains),(RULE-SET,telegram_ips,no-resolve)))),REJECT
+  - RULE-SET,games-direct,DIRECT
+  - RULE-SET,ru-app-list,DIRECT
+  - RULE-SET,geosite-ru,DIRECT
+  - RULE-SET,geoip-ru,DIRECT,no-resolve
+  # Do not let unsupported UDP fall through to an implicit DIRECT.
+  - NETWORK,UDP,VPN
+  - NETWORK,UDP,REJECT
+  - MATCH,VPN

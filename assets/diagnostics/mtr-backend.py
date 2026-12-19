@@ -7,8 +7,10 @@ Never runs mtr to arbitrary hosts.
 """
 
 import argparse
+import hashlib
 import http.client
 from functools import lru_cache
+from pathlib import Path
 import socket
 import ssl
 import yaml
@@ -168,6 +170,54 @@ SUB_HOST = ""
 JSON_ROUTES = {}
 MAX_PROFILE_BYTES = 16 * 1024 * 1024
 
+# In the source tree the templates are siblings of diagnostics. The installer
+# puts them beside this script so hot updates can leave the panel DB untouched.
+POLICY_DIR = Path(__file__).resolve().parent
+if POLICY_DIR.name == "diagnostics":
+    POLICY_DIR = POLICY_DIR.parent / "json"
+XRAY_RULES = json.loads((POLICY_DIR / "rules.json").read_bytes())
+XRAY_DNS = json.loads((POLICY_DIR / "dns.json").read_bytes())
+
+# Canonical JSON digests of the two previously shipped rule and DNS templates.
+OLD_RULES = {
+    "75029d905f171c7b468861a0b0f2be84b3061dc945f3ef323bf817a883e9e3b2",
+    "852811266cc0a80da89f2744a332b7362daaee98c74c786650021d054b564013",
+}
+OLD_DNS = {
+    "d5639e0ec81b4a5a3480536bc279d3f34c5e6087d3dea0e3e9a31e791394ef87",
+    "2785189794c43f083c99b4864c755b1b48900ee360bfb4cb35e07549ef8d0469",
+}
+
+
+def template_digest(value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+# Xray-core v26.11.9 SplitHTTP defaults, plus a 15-second HTTP/2 keepalive.
+XMUX = {
+    "maxConnections": "3",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 15,
+}
+
+
+def configure_xray_transport(proxy, direct):
+    stream = proxy.get("streamSettings")
+    if proxy.get("protocol") == "vless" and isinstance(stream, dict) and stream.get("network") == "xhttp":
+        opts = stream.get("xhttpSettings")
+        mux = proxy.get("mux")
+        mux_off = mux is None or (isinstance(mux, dict) and not mux.get("enabled"))
+        if isinstance(opts, dict) and "extra" not in opts and mux_off:
+            opts.setdefault("xmux", XMUX)
+    if direct.get("protocol") == "freedom":
+        settings = direct.setdefault("streamSettings", {})
+        if isinstance(settings, dict):
+            sockopt = settings.setdefault("sockopt", {})
+            if isinstance(sockopt, dict):
+                sockopt.setdefault("domainStrategy", "UseIPv4")
+
 
 def apply_xray_routing(payload: bytes) -> bytes:
     """3x-ui prepends subJsonRules but leaves its built-in AsIs strategy in place."""
@@ -203,7 +253,14 @@ def apply_xray_routing(payload: bytes) -> bytes:
         ]
         if not socks:
             continue
-        route["domainStrategy"] = "IPOnDemand"
+        # Only upgrade managed templates. Preserve custom rules and DNS.
+        if rules[:-1] != XRAY_RULES and template_digest(rules[:-1]) not in OLD_RULES:
+            continue
+        if template_digest(profile.get("dns")) in OLD_DNS:
+            profile["dns"] = XRAY_DNS
+        configure_xray_transport(outbounds[0], outbounds[1])
+        route["domainStrategy"] = "IPIfNonMatch"
+        rules[:-1] = XRAY_RULES
         rules.insert(
             0,
             {"type": "field", "inboundTag": socks, "network": "udp", "port": "53", "outboundTag": "dns-out"},
@@ -328,6 +385,7 @@ def validate_clash_proxies(parsed: object) -> list[dict]:
         "vpn",
         "youtube",
         "discord",
+        "telegram",
         "final",
         "direct",
         "reject",
@@ -363,8 +421,10 @@ def validate_clash_proxies(parsed: object) -> list[dict]:
                     xhttp_opts.setdefault(
                         "reuse-settings",
                         {
-                            "max-connections": "1",
-                            "h-keep-alive-period": 15,
+                            "max-connections": XMUX["maxConnections"],
+                            "h-max-request-times": XMUX["hMaxRequestTimes"],
+                            "h-max-reusable-secs": XMUX["hMaxReusableSecs"],
+                            "h-keep-alive-period": XMUX["hKeepAlivePeriod"],
                         },
                     )
     return proxies

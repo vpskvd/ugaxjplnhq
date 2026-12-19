@@ -78,7 +78,7 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(profile["outbounds"][:-1], original["outbounds"])
             self.assertEqual(profile["outbounds"][-1], {"protocol": "dns", "tag": "dns-out"})
             routing = profile["routing"]
-            self.assertEqual(routing["domainStrategy"], "IPOnDemand")
+            self.assertEqual(routing["domainStrategy"], "IPIfNonMatch")
             self.assertEqual(routing["rules"][0], {
                 "type": "field", "inboundTag": ["mixed"], "network": "udp",
                 "port": "53", "outboundTag": "dns-out",
@@ -91,51 +91,79 @@ class RoutingTest(unittest.TestCase):
         for body in (json.dumps(custom).encode(), b'[notice]', b'{"error":"unavailable"}'):
             self.assertEqual(BACKEND["apply_xray_routing"](body), body)
 
-    def test_domain_priority(self):
-        forced = next(i for i, r in enumerate(RULES) if "domain:gitverse.ru" in r.get("domain", []))
-        ru = next(i for i, r in enumerate(RULES) if "geosite:category-ru" in r.get("domain", []))
-        self.assertLess(forced, ru)
-        self.assertLess(ru, next(i for i, r in enumerate(RULES) if "ip" in r))
-        self.assertEqual(RULES[forced]["outboundTag"], "proxy")
-        self.assertEqual(RULES[ru]["outboundTag"], "direct")
-        for item in CLASH["rule-providers"]["force-vpn-domains"]["payload"]:
-            domain = "domain:" + item[2:] if item.startswith("+.") else "full:" + item
-            self.assertIn(domain, RULES[forced]["domain"])
-        for domain in ("domain:gitverse.ru", "domain:animego.ru", "domain:2ip.ru"):
-            self.assertIn(domain, DNS["servers"][1]["domains"])
-            self.assertIn(domain, DNS["servers"][2]["domains"])
-        self.assertTrue(DNS["servers"][2]["finalQuery"])
+    def test_manual_policy_and_dns(self):
+        self.assertEqual(len(RULES), 9)
+        self.assertEqual([r["outboundTag"] for r in RULES],
+                         ["block", "direct", "proxy", "proxy"] + ["direct"] * 5)
+        self.assertEqual((RULES[0]["network"], RULES[0]["port"]), ("udp", "443"))
+        self.assertEqual(RULES[1]["protocol"], ["bittorrent"])
+        self.assertTrue(all("balancerTag" not in rule for rule in RULES))
+        self.assertEqual(RULES[6]["domain"], ["domain:ascella.agency"])
+        self.assertEqual(RULES[7]["domain"], ["geosite:private", "geosite:category-ru"])
+        self.assertEqual(RULES[8]["ip"], ["geoip:private", "geoip:ru"])
+        self.assertEqual(DNS["queryStrategy"], "UseIPv4")
+        for index, name in enumerate(["one.one.one.one", "dns.google"]):
+            self.assertIn("domain:" + name, RULES[2]["domain"])
+            self.assertLessEqual(set(DNS["hosts"][name]), set(RULES[3]["ip"]))
+            self.assertEqual(DNS["servers"][index], f"https://{name}/dns-query")
+        self.assertEqual(DNS["servers"][2]["domains"], ["geosite:category-ru", "domain:gstatic.com"])
+        self.assertEqual(DNS["servers"][3]["address"], "localhost")
 
-    def test_sociallib_uses_clash_vpn(self):
-        domains = CLASH["rule-providers"]["sociallib-domains"]["payload"]
-        for host in ("mangalib.me", "animelib.org", "anilib.me", "ranobelib.me",
-                     "novelslib.me", "lib.social", "cdnlibs.org", "imglib.info"):
-            self.assertIn("+." + host, domains)
-        self.assertIn("mixlib.me", domains)
-        policy = CLASH["dns"]["nameserver-policy"]
-        servers = policy["rule-set:sociallib-domains"]
-        self.assertTrue(servers and all(s.endswith("#VPN") for s in servers))
-        rules = CLASH["rules"]
-        idx = rules.index("RULE-SET,sociallib-domains,VPN")
-        self.assertEqual(rules[idx + 1], "AND,((NETWORK,udp),(RULE-SET,sociallib-domains)),REJECT")
-        self.assertLess(idx, next(i for i, r in enumerate(rules) if r.startswith("PROCESS-")))
-        self.assertLess(idx, rules.index("RULE-SET,geosite-ru,DIRECT"))
+    def test_xray_preserves_user_settings(self):
+        transform = BACKEND["apply_xray_routing"]
+        profile = panel_profile()
+        profile["dns"] = {"servers": ["localhost"]}
+        proxy, direct, _ = profile["outbounds"]
+        direct["protocol"] = "freedom"
+        proxy.update(protocol="vless", streamSettings={"network": "xhttp", "xhttpSettings": {"path": "/test"}})
 
-    def test_manual_groups_and_voice_priority(self):
+        def render():
+            return json.loads(transform(json.dumps(profile).encode()))
+
+        result = render()
+        self.assertEqual(result["dns"], profile["dns"])
+        self.assertEqual(result["outbounds"][1]["streamSettings"]["sockopt"]["domainStrategy"], "UseIPv4")
+        self.assertEqual(result["outbounds"][0]["streamSettings"]["xhttpSettings"]["xmux"]["maxConnections"], "3")
+        proxy["streamSettings"]["xhttpSettings"]["xmux"] = {"maxConcurrency": "8"}
+        self.assertEqual(render()["outbounds"][0], proxy)
+        del proxy["streamSettings"]["xhttpSettings"]["xmux"]
+        proxy["mux"] = {"enabled": True}
+        self.assertEqual(render()["outbounds"][0], proxy)
+        profile["routing"]["rules"].insert(0, {"domain": ["domain:test.example"], "outboundTag": "block"})
+        self.assertEqual(render(), profile)
+
+    def test_clash_profile(self):
         groups = CLASH["proxy-groups"]
-        self.assertEqual({g["name"] for g in groups}, {"VPN", "Discord", "YouTube"})
-        self.assertTrue(all(g["type"] == "select" and "local" in g["proxies"] for g in groups))
+        self.assertEqual([g["name"] for g in groups], ["VPN", "YouTube", "Telegram"])
+        self.assertTrue(all(g["type"] == "select" and g["proxies"] == ["local"] for g in groups))
+        self.assertFalse(CLASH["allow-lan"])
+        self.assertEqual(CLASH["bind-address"], "127.0.0.1")
+        self.assertEqual(CLASH["tun"]["stack"], "gvisor")
+        self.assertTrue(CLASH["dns"]["respect-rules"])
+        self.assertTrue(CLASH["dns"]["proxy-server-nameserver"])
         rules = CLASH["rules"]
-        self.assertEqual(rules[-1], "MATCH,DIRECT")
-        self.assertIn("RULE-SET,telegram-domains,VPN", rules)
-        self.assertIn("RULE-SET,telegram-ips,VPN,no-resolve", rules)
-        self.assertTrue(any("ayugram" in r and r.endswith(",VPN") for r in rules))
-        self.assertTrue(all(s.endswith("#VPN") for s in CLASH["dns"]["nameserver-policy"]["rule-set:telegram-domains"]))
-        self.assertNotIn("Telegram", TEMPLATE)
-        voice = [r for r in rules if "discord-voiceips" in r and r.endswith(",Discord")]
-        self.assertEqual(len(voice), 2)
-        for rule in voice:
-            self.assertIn("(NETWORK,udp)", rule)
-            self.assertIn("(DST-PORT,", rule)
-            self.assertLess(rules.index(rule), rules.index("RULE-SET,games-direct,DIRECT"))
-            self.assertEqual(rules[rules.index(rule) + 1], rule.rsplit(",", 1)[0] + ",REJECT")
+        self.assertEqual(rules[0], "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")
+        self.assertEqual(rules[-3:], ["NETWORK,UDP,VPN", "NETWORK,UDP,REJECT", "MATCH,VPN"])
+        keys = set(re.findall(r"RULE-SET,([^,)]+)", " ".join(rules)))
+        self.assertEqual(keys, set(CLASH["rule-providers"]))
+        self.assertEqual(len(keys), 14)
+        for provider in CLASH["rule-providers"].values():
+            revision = provider["url"].split("/")[5]
+            self.assertRegex(revision, r"^[0-9a-f]{40}$")
+            self.assertIn(revision[:12], provider["path"])
+        self.assertLess(rules.index("RULE-SET,wld,DIRECT"), rules.index("RULE-SET,category-ban-ru,VPN"))
+        self.assertLess(rules.index("RULE-SET,category-ban-ru,VPN"), rules.index("RULE-SET,geosite-ru,DIRECT"))
+        self.assertIn("OR,((RULE-SET,telegram_domains),(RULE-SET,telegram_ips,no-resolve)),Telegram", rules)
+
+    def test_xhttp_reuse_and_reserved_names(self):
+        validate = BACKEND["validate_clash_proxies"]
+        for opts in ({}, {"reuse-settings": {"max-concurrency": "8"}}):
+            node = {"name": "local", "type": "vless", "network": "xhttp", "xhttp-opts": opts}
+            expected = opts.get("reuse-settings", {
+                "max-connections": "3", "h-keep-alive-period": 15,
+                "h-max-request-times": "600-900", "h-max-reusable-secs": "1800-3000",
+            })
+            result = validate({"proxies": [node]})[0]
+            self.assertEqual(result["xhttp-opts"]["reuse-settings"], expected)
+        with self.assertRaises(ValueError):
+            validate({"proxies": [{"name": "teLegram", "type": "vless"}]})

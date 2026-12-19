@@ -90,6 +90,9 @@ class InboundsTest(unittest.TestCase):
             self.assertEqual(keygen.call_count, 2)
         self.assertEqual(db.execute("SELECT remark, port, enable, sub_sort_index FROM inbounds ORDER BY id").fetchall(),
                          [("🇵🇱 Poland-1", 8444, 1, 1), ("🇵🇱 Poland-2", 8443, 1, 2)])
+        for address, sniffing in db.execute("SELECT listen, sniffing FROM inbounds"):
+            self.assertEqual(address, "127.0.0.1")
+            self.assertTrue(json.loads(sniffing)["routeOnly"])
         streams = [json.loads(row[0]) for row in db.execute("SELECT stream_settings FROM inbounds ORDER BY id")]
         self.assertEqual([s["network"] for s in streams], ["xhttp", "tcp"])
         self.assertTrue(all(s["security"] == "reality" for s in streams))
