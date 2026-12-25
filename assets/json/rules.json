@@ -1,0 +1,71 @@
+[
+  {
+    "type": "field",
+    "network": "udp",
+    "port": "443",
+    "outboundTag": "block"
+  },
+  {
+    "type": "field",
+    "protocol": [
+      "bittorrent"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "domain": [
+      "domain:one.one.one.one",
+      "domain:dns.google"
+    ],
+    "outboundTag": "proxy"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "1.1.1.1",
+      "1.0.0.1",
+      "8.8.8.8",
+      "8.8.4.4"
+    ],
+    "outboundTag": "proxy"
+  },
+  {
+    "type": "field",
+    "domain": [
+      "domain:common.dot.dns.yandex.net"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "77.88.8.8",
+      "77.88.8.1"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "domain": [
+      "domain:ascella.agency"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "domain": [
+      "geosite:private",
+      "geosite:category-ru"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "geoip:private",
+      "geoip:ru"
+    ],
+    "outboundTag": "direct"
+  }
+]

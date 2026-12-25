@@ -1,0 +1,39 @@
+{
+  "disableCache": false,
+  "disableFallback": false,
+  "hosts": {
+    "common.dot.dns.yandex.net": [
+      "77.88.8.8",
+      "77.88.8.1"
+    ],
+    "dns.google": [
+      "8.8.8.8",
+      "8.8.4.4"
+    ],
+    "one.one.one.one": [
+      "1.1.1.1",
+      "1.0.0.1"
+    ]
+  },
+  "queryStrategy": "UseIPv4",
+  "servers": [
+    "https://one.one.one.one/dns-query",
+    "https://dns.google/dns-query",
+    {
+      "address": "https://common.dot.dns.yandex.net/dns-query",
+      "domains": [
+        "geosite:category-ru",
+        "domain:gstatic.com"
+      ],
+      "skipFallback": true
+    },
+    {
+      "address": "localhost",
+      "domains": [
+        "geosite:private"
+      ],
+      "skipFallback": true
+    }
+  ],
+  "tag": "DNS-QUERY"
+}

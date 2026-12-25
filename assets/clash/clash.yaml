@@ -1,0 +1,239 @@
+mixed-port: 7890
+allow-lan: false
+bind-address: "127.0.0.1"
+tcp-concurrent: true
+find-process-mode: strict
+mode: rule
+log-level: warning
+ipv6: false
+keep-alive-interval: 30
+keep-alive-idle: 30
+unified-delay: true
+geodata-loader: memconservative
+profile:
+  store-selected: true
+  store-fake-ip: true
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  sniff:
+    HTTP:
+      ports:
+        - 80
+        - 8080-8880
+      override-destination: true
+    TLS:
+      ports:
+        - 443
+        - 8443
+  skip-dst-address:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.0.0.0/24
+    - 192.0.2.0/24
+    - 192.88.99.0/24
+    - 192.168.0.0/16
+    - 198.51.100.0/24
+    - 203.0.113.0/24
+    - 224.0.0.0/3
+  skip-domain:
+    - +.vivox.com
+tun:
+  enable: true
+  stack: gvisor
+  mtu: 1400
+  auto-route: true
+  auto-detect-interface: true
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  strict-route: true
+  route-exclude-address:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.0.0.0/24
+    - 192.0.2.0/24
+    - 192.88.99.0/24
+    - 192.168.0.0/16
+    - 198.51.100.0/24
+    - 203.0.113.0/24
+    - 224.0.0.0/3
+dns:
+  enable: true
+  use-hosts: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  cache-algorithm: arc
+  prefer-h3: false
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - +.lan
+    - +.local
+    - +.ru
+    - +.рф
+  respect-rules: true
+  default-nameserver:
+    - 77.88.8.8
+    - 77.88.8.1
+  proxy-server-nameserver:
+    - https://77.88.8.8/dns-query
+    - https://77.88.8.1/dns-query
+  nameserver-policy:
+    +.ru,+.рф,+.su:
+      - https://77.88.8.8/dns-query
+      - https://77.88.8.1/dns-query
+  nameserver:
+    - https://8.8.8.8/dns-query
+    - https://1.1.1.1/dns-query
+
+${PROXIES_BLOCK}
+
+proxy-groups:
+  - name: VPN
+    type: select
+    empty-fallback: REJECT
+    proxies:
+${PROXY_NAMES_BLOCK}
+
+rule-providers:
+  steam:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam.mrs
+  ads-all:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geosite/category-ads-all.mrs
+  ru-app-list:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: classical
+    format: yaml
+    url: https://github.com/legiz-ru/mihomo-rule-sets/raw/main/other/ru-app-list.yaml
+  games-direct:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: classical
+    format: yaml
+    url: https://github.com/legiz-ru/mihomo-rule-sets/raw/main/other/games-direct.yaml
+  category-ban-ru:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://github.com/legiz-ru/mihomo-rule-sets/raw/main/other/category-ban-ru.mrs
+  youtube:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geosite/youtube.mrs
+  torrent-trackers:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://github.com/legiz-ru/mihomo-rule-sets/raw/main/other/torrent-trackers.mrs
+  torrent-clients:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: classical
+    format: yaml
+    url: https://github.com/legiz-ru/mihomo-rule-sets/raw/main/other/torrent-clients.yaml
+  geosite-ru:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/Davoyan/mihomo-rule-sets/main/rules/category-ru.mrs
+  geoip-ru:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: ipcidr
+    format: mrs
+    url: https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geoip/ru.mrs
+  geosite-private:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geosite/private.mrs
+  geoip-private:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: ipcidr
+    format: mrs
+    url: https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geoip/private.mrs
+  wld:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: classical
+    format: yaml
+    url: https://github.com/q0wqex/for-remnawave/raw/refs/heads/main/mihomo-rule-set/wld.yaml
+  telegram_domains:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geosite/telegram.mrs
+  telegram_ips:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: ipcidr
+    format: mrs
+    url: https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geoip/telegram.mrs
+  anthropic:
+    type: http
+    interval: 86400
+    proxy: VPN
+    behavior: domain
+    format: mrs
+    url: https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geosite/anthropic.mrs
+
+rules:
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+  - RULE-SET,steam,DIRECT
+  - RULE-SET,ads-all,REJECT
+  - OR,((RULE-SET,torrent-clients),(RULE-SET,torrent-trackers)),DIRECT
+  - IP-CIDR,17.0.0.0/8,DIRECT,no-resolve
+  - OR,((DST-PORT,5223),(DOMAIN-SUFFIX,push.apple.com)),DIRECT
+  - OR,((DST-PORT,5228-5230),(DOMAIN-KEYWORD,mtalk),(DOMAIN-SUFFIX,fcm.googleapis.com),(DOMAIN-SUFFIX,fcm-xmpp.googleapis.com)),DIRECT
+  - RULE-SET,geosite-private,DIRECT
+  - RULE-SET,geoip-private,DIRECT,no-resolve
+  - RULE-SET,wld,DIRECT
+  - RULE-SET,category-ban-ru,VPN
+  - RULE-SET,youtube,VPN
+  - OR,((RULE-SET,telegram_domains),(RULE-SET,telegram_ips)),VPN
+  - RULE-SET,games-direct,DIRECT
+  - RULE-SET,ru-app-list,DIRECT
+  - RULE-SET,geosite-ru,DIRECT
+  - RULE-SET,geoip-ru,DIRECT,no-resolve
+  - MATCH,VPN
